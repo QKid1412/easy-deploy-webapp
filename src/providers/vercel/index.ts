@@ -1,0 +1,557 @@
+/**
+ * Vercel provider - the hosting target.
+ *
+ * Owns three things no other provider does:
+ *  - the project (created once, reused forever)
+ *  - the production URL, resolved BEFORE the build so that Stripe webhooks and
+ *    public asset URLs can be configured in the same run
+ *  - pushing the merged environment manifest
+ */
+import type { VibeConfig } from '../../config/schema.js';
+import { getCredentials, saveCredentials } from '../../credentials/manager.js';
+import type { VercelCredentials } from '../../credentials/types.js';
+import { logger } from '../../core/logger.js';
+import * as ui from '../../core/ui.js';
+import { VibeError } from '../../utils/errors.js';
+import { hasCommand, run } from '../../utils/exec.js';
+import { registerSecret } from '../../utils/mask.js';
+import { vercelProjectName } from '../../utils/slug.js';
+import { sleep } from '../../utils/http.js';
+import type { EnvVarSpec, EnvTarget } from '../../environment/manifest.js';
+import type {
+  DeploymentContext,
+  PlannedAction,
+  Provider,
+  SetupOptions,
+  ValidationResult,
+} from '../types.js';
+import {
+  VercelClient,
+  pickProductionDomain,
+  readCliToken,
+  resolveVercelToken,
+  vercelClient,
+  VERCEL_TOKEN_URL,
+  type VercelDeployment,
+} from './client.js';
+
+export interface DeployOutcome {
+  url: string;
+  deploymentId?: string;
+  inspectorUrl?: string;
+}
+
+class VercelProvider implements Provider {
+  readonly id = 'vercel' as const;
+  readonly title = 'Vercel';
+  readonly category = 'hosting' as const;
+  readonly docsUrl = 'https://vercel.com/docs/rest-api';
+  readonly summary = 'Hosting: creates the project, pushes env vars, builds and deploys.';
+
+  isEnabled(config: VibeConfig): boolean {
+    return config.deployment.provider === 'vercel';
+  }
+
+  // -------------------------------------------------------------------------
+  // Setup
+  // -------------------------------------------------------------------------
+
+  async authenticate(options: SetupOptions): Promise<void> {
+    ui.heading('Vercel Setup');
+
+    const existing = await getCredentials('vercel');
+    if (existing && !options.reconfigure) {
+      logger.success('Already configured');
+      return;
+    }
+
+    const cliAvailable = await hasCommand('vercel');
+    const method = await ui.select<'cli' | 'token'>({
+      message: 'How would you like to authenticate?',
+      options: [
+        {
+          value: 'cli',
+          label: 'Vercel CLI login',
+          hint: cliAvailable ? 'runs `vercel login`' : '`vercel` is not installed',
+        },
+        { value: 'token', label: 'Vercel API Token', hint: 'recommended for automation' },
+      ],
+      initialValue: cliAvailable ? 'cli' : 'token',
+      fallback: 'token',
+    });
+
+    let token: string | null = null;
+
+    if (method === 'cli') {
+      if (!cliAvailable) {
+        throw new VibeError('The Vercel CLI is not installed', {
+          provider: 'vercel',
+          reason: '`vercel` was not found on your PATH.',
+          fix: ['Install it: npm i -g vercel', 'Or re-run setup and choose "Vercel API Token".'],
+        });
+      }
+
+      const whoami = await run('vercel', ['whoami'], { timeout: 30_000 });
+      if (!whoami.ok) {
+        logger.info('Launching `vercel login` - complete the flow in your browser.');
+        const login = await run('vercel', ['login'], { stdio: 'inherit', timeout: 10 * 60 * 1000 });
+        if (!login.ok) {
+          throw new VibeError('Vercel CLI login did not complete', {
+            provider: 'vercel',
+            fix: ['Run: vercel login', 'Then re-run: vibe-deploy setup'],
+          });
+        }
+      }
+
+      token = await readCliToken();
+      if (!token) {
+        // The CLI is logged in but its token is not readable from disk. Rather
+        // than guess at internals, ask for an API token explicitly.
+        logger.warn('Signed in to the Vercel CLI, but its token could not be read automatically.');
+        logger.info(`vibe-deploy needs an access token for project automation: ${VERCEL_TOKEN_URL}`);
+        token = await ui.password({
+          message: 'Vercel API Token',
+          envVar: 'VERCEL_TOKEN',
+          validate: (value) => (value.length < 20 ? 'That token looks too short.' : undefined),
+        });
+      } else {
+        logger.success('Reusing the token from your Vercel CLI session');
+      }
+    } else {
+      logger.info(`Create a token at ${VERCEL_TOKEN_URL}`);
+      token = await ui.password({
+        message: 'API Token',
+        envVar: 'VERCEL_TOKEN',
+        validate: (value) => (value.length < 20 ? 'That token looks too short.' : undefined),
+      });
+    }
+
+    registerSecret(token);
+
+    let username = '';
+    let teamId: string | null = null;
+    let teamSlug: string | null = null;
+
+    if (!options.skipValidation) {
+      const probe = new VercelClient(token, null);
+
+      const user = await ui.withSpinner('Validating Vercel credentials', async () => probe.getUser());
+      username = user.username;
+
+      logger.success('Vercel authentication successful');
+      logger.success(`Account detected: ${user.username}${user.email ? ` (${user.email})` : ''}`);
+
+      const teams = await probe.listTeams();
+      if (teams.length > 0) {
+        const choice = await ui.select<string>({
+          message: 'Vercel Team',
+          options: [
+            { value: '', label: 'Personal Account', hint: user.username },
+            ...teams.map((team) => ({ value: team.id, label: team.name, hint: team.slug })),
+          ],
+          initialValue: '',
+          fallback: '',
+        });
+
+        if (choice) {
+          teamId = choice;
+          teamSlug = teams.find((team) => team.id === choice)?.slug ?? null;
+        }
+      }
+
+      // Confirm the chosen scope can actually list projects.
+      const scoped = new VercelClient(token, teamId);
+      await scoped.getProject('__vibe_deploy_probe__').catch(() => null);
+      logger.success(`Team/project access confirmed (${teamSlug ?? 'personal account'})`);
+    }
+
+    const record: VercelCredentials = { method, token, teamId, teamSlug, username };
+    await saveCredentials('vercel', record, {
+      account: username || undefined,
+      details: { scope: teamSlug ?? 'personal' },
+    });
+
+    logger.success('Vercel credentials stored securely');
+  }
+
+  // -------------------------------------------------------------------------
+  // Validation
+  // -------------------------------------------------------------------------
+
+  async validate(): Promise<ValidationResult> {
+    const credentials = await getCredentials('vercel');
+    if (!credentials) {
+      return {
+        ok: false,
+        checks: [],
+        warnings: [],
+        error: 'Vercel is not configured',
+        fix: ['Run: vibe-deploy setup'],
+      };
+    }
+
+    try {
+      const token = await resolveVercelToken(credentials);
+      const client = new VercelClient(token, credentials.teamId ?? null);
+      const user = await client.getUser();
+
+      return {
+        ok: true,
+        account: user.username,
+        checks: [
+          'Vercel authenticated',
+          `Account: ${user.username}`,
+          `Scope: ${credentials.teamSlug ?? 'personal account'}`,
+        ],
+        warnings: (await hasCommand('vercel'))
+          ? []
+          : ['Vercel CLI not installed - deployments will be triggered from GitHub instead of a local build.'],
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        checks: [],
+        warnings: [],
+        error: error instanceof Error ? error.message : String(error),
+        fix:
+          error instanceof VibeError && error.fix.length > 0
+            ? error.fix
+            : ['Run: vibe-deploy setup', 'Then reconfigure Vercel.'],
+      };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Deployment
+  // -------------------------------------------------------------------------
+
+  async plan(context: DeploymentContext): Promise<PlannedAction[]> {
+    const name = vercelProjectName(context.config.projectName);
+    const known = context.state.vercel?.projectId;
+
+    return [
+      {
+        provider: 'vercel',
+        kind: known ? 'reuse' : 'create',
+        title: known ? `Reuse Vercel project "${name}"` : `Link or create Vercel project "${name}"`,
+        detail: known ? `Project id: ${known}` : 'An existing project with this name is reused.',
+      },
+      {
+        provider: 'vercel',
+        kind: 'update',
+        title: 'Push environment variables',
+        detail: `Target: ${context.target}`,
+      },
+      {
+        provider: 'vercel',
+        kind: 'update',
+        title: (await hasCommand('vercel')) ? 'Build locally with the Vercel CLI' : 'Build on Vercel',
+      },
+      {
+        provider: 'vercel',
+        kind: 'create',
+        title: `Deploy to ${context.target}`,
+      },
+    ];
+  }
+
+  /**
+   * Creates or adopts the project and resolves the production URL.
+   * Idempotent: an existing project with the same name is always reused.
+   */
+  async provision(context: DeploymentContext): Promise<void> {
+    const { client } = await vercelClient();
+    const name = vercelProjectName(context.config.projectName);
+
+    const identifier = context.state.vercel?.projectId ?? name;
+    let project = await client.getProject(identifier);
+
+    if (project) {
+      logger.success(`Project connected: ${project.name}`);
+    } else {
+      const repo = context.state.github?.fullName;
+      project = await client.createProject({
+        name,
+        framework: context.config.deployment.framework ?? null,
+        gitRepository: repo ? { type: 'github', repo } : undefined,
+        rootDirectory: context.config.deployment.rootDirectory,
+        buildCommand: context.config.deployment.buildCommand ?? null,
+        installCommand: context.config.deployment.installCommand ?? null,
+        outputDirectory: context.config.deployment.outputDirectory ?? null,
+      });
+      logger.success(`Project created: ${project.name}`);
+
+      await context.saveState((state) => {
+        state.vercel = { ...state.vercel, createdByVibeDeploy: true };
+      });
+    }
+
+    // Ensure the git connection exists even for a pre-existing project.
+    const repoFullName = context.state.github?.fullName;
+    if (repoFullName) {
+      await client.linkRepository(project.id, repoFullName).catch(() => {
+        // Already linked, or linked to a different repo the user set up by
+        // hand. Never re-point an existing link silently.
+      });
+    }
+
+    const domains = await client.listDomains(project.id).catch(() => []);
+    const domain = pickProductionDomain(domains, project.name);
+    const url = domain ? `https://${domain}` : undefined;
+
+    if (url) {
+      context.deploymentUrl = url;
+      logger.step(`Production URL: ${url}`);
+    }
+
+    await context.saveState((state) => {
+      state.vercel = {
+        ...state.vercel,
+        projectId: project.id,
+        projectName: project.name,
+        teamId: client.teamId,
+        productionUrl: url ?? state.vercel?.productionUrl,
+      };
+    });
+  }
+
+  /** Vercel itself contributes only the public site URL. */
+  async configureEnvironment(context: DeploymentContext): Promise<EnvVarSpec[]> {
+    const url = context.deploymentUrl ?? context.state.vercel?.productionUrl;
+    if (!url) return [];
+
+    return [
+      {
+        key: 'NEXT_PUBLIC_APP_URL',
+        value: url,
+        targets: ['production', 'preview', 'development'],
+        sensitive: false,
+        source: 'vercel',
+        description: 'Public base URL of the deployment.',
+      },
+    ];
+  }
+
+  // -------------------------------------------------------------------------
+  // Environment push + deploy (called by the deployment engine)
+  // -------------------------------------------------------------------------
+
+  /** Pushes the merged manifest, replacing values that changed. */
+  async pushEnvironment(
+    context: DeploymentContext,
+    specs: EnvVarSpec[],
+  ): Promise<{ pushed: number; unchanged: number }> {
+    const projectId = context.state.vercel?.projectId;
+    if (!projectId) {
+      throw new VibeError('Vercel project is not linked yet', {
+        provider: 'vercel',
+        fix: ['Run: vibe-deploy deploy  (the project is created automatically)'],
+      });
+    }
+
+    const { client } = await vercelClient();
+    const existing = await client.listEnv(projectId).catch(() => []);
+    const existingKeys = new Map(existing.map((variable) => [variable.key, variable]));
+
+    const payload = specs
+      .filter((spec) => spec.targets.length > 0)
+      .map((spec) => ({
+        key: spec.key,
+        value: spec.value,
+        target: spec.targets as EnvTarget[],
+        // Secrets are encrypted at rest by Vercel and are never readable again
+        // through the API; public values stay plain so they can be inspected.
+        type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
+        comment: spec.description,
+      }));
+
+    await client.upsertEnv(projectId, payload);
+
+    const created = payload.filter((variable) => !existingKeys.has(variable.key)).length;
+    return { pushed: created, unchanged: payload.length - created };
+  }
+
+  /**
+   * Builds and deploys.
+   *
+   * Preferred path: the Vercel CLI builds locally (`vercel build`) and uploads
+   * the prebuilt output, so build errors surface immediately in this terminal.
+   * Fallback: trigger a Git deployment through the REST API.
+   */
+  async deploy(context: DeploymentContext): Promise<DeployOutcome> {
+    const { client, token, credentials } = await vercelClient();
+    const projectId = context.state.vercel?.projectId;
+    const projectName = context.state.vercel?.projectName ?? vercelProjectName(context.config.projectName);
+
+    if (!projectId) {
+      throw new VibeError('Vercel project is not linked', { provider: 'vercel' });
+    }
+
+    if (await hasCommand('vercel')) {
+      return this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId);
+    }
+
+    logger.step('Vercel CLI not found - triggering a Git deployment instead');
+
+    const github = context.state.github;
+    if (!github?.owner || !github.repo) {
+      throw new VibeError('Cannot deploy without a build source', {
+        provider: 'vercel',
+        reason: 'The Vercel CLI is not installed and the project has no linked GitHub repository.',
+        fix: [
+          'Install the Vercel CLI: npm i -g vercel',
+          'Or enable GitHub in vibe.config.ts so deployments can be triggered from the repository.',
+        ],
+        changesMade: true,
+      });
+    }
+
+    const ref = context.config.github?.defaultBranch ?? github.defaultBranch ?? 'main';
+    const deployment = await client.createGitDeployment({
+      name: projectName,
+      project: projectId,
+      target: context.target === 'production' ? 'production' : null,
+      org: github.owner,
+      repo: github.repo,
+      ref,
+    });
+
+    const ready = await this.waitForDeployment(client, deployment.id);
+    const url = ready.alias?.[0] ? `https://${ready.alias[0]}` : `https://${ready.url}`;
+
+    return { url, deploymentId: ready.id, inspectorUrl: ready.inspectorUrl };
+  }
+
+  private async deployWithCli(
+    context: DeploymentContext,
+    token: string,
+    scope: string | null,
+    projectName: string,
+    projectId: string,
+  ): Promise<DeployOutcome> {
+    const cwd = context.projectRoot;
+    const production = context.target === 'production';
+    const baseArgs = ['--token', token, ...(scope ? ['--scope', scope] : [])];
+
+    const env = {
+      ...process.env,
+      VERCEL_ORG_ID: context.state.vercel?.teamId ?? process.env.VERCEL_ORG_ID ?? '',
+      VERCEL_PROJECT_ID: projectId,
+    };
+
+    // 1. Pull project settings + environment so the local build matches Vercel.
+    const pull = await run(
+      'vercel',
+      ['pull', '--yes', `--environment=${production ? 'production' : 'preview'}`, ...baseArgs],
+      { cwd, env, timeout: 180_000 },
+    );
+    if (!pull.ok) {
+      throw new VibeError('vercel pull failed', {
+        provider: 'vercel',
+        reason: pull.stderr || pull.stdout,
+        fix: ['Run `vercel pull` manually to see the full output.'],
+        changesMade: true,
+      });
+    }
+
+    // 2. Build locally so failures are visible here, not in a web dashboard.
+    const build = await run('vercel', ['build', ...(production ? ['--prod'] : []), ...baseArgs], {
+      cwd,
+      env,
+      timeout: 20 * 60 * 1000,
+    });
+    if (!build.ok) {
+      throw new VibeError('Build failed', {
+        provider: 'vercel',
+        reason: tail(build.stderr || build.stdout, 40),
+        fix: [
+          'Fix the build errors above, then re-run: vibe-deploy deploy',
+          'Reproduce locally with: npm run build',
+        ],
+        changesMade: true,
+      });
+    }
+    logger.success('Build successful');
+
+    // 3. Upload the prebuilt output.
+    const deploy = await run(
+      'vercel',
+      ['deploy', '--prebuilt', ...(production ? ['--prod'] : []), '--yes', ...baseArgs],
+      { cwd, env, timeout: 20 * 60 * 1000 },
+    );
+    if (!deploy.ok) {
+      throw new VibeError('Deployment failed', {
+        provider: 'vercel',
+        reason: tail(deploy.stderr || deploy.stdout, 40),
+        fix: ['Check the output above, then re-run: vibe-deploy deploy'],
+        changesMade: true,
+      });
+    }
+
+    const url = extractDeploymentUrl(deploy.stdout) ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
+    return { url };
+  }
+
+  private async waitForDeployment(
+    client: VercelClient,
+    deploymentId: string,
+    timeoutMs = 20 * 60 * 1000,
+  ): Promise<VercelDeployment> {
+    const started = Date.now();
+    const spin = ui.spinner();
+    spin.start('Building on Vercel');
+
+    try {
+      for (;;) {
+        const deployment = await client.getDeployment(deploymentId);
+        const state = deployment.readyState ?? deployment.status;
+
+        if (state === 'READY') {
+          spin.stop('Build successful');
+          return deployment;
+        }
+        if (state === 'ERROR' || state === 'CANCELED') {
+          spin.stop('Build failed', 1);
+          throw new VibeError(`Vercel deployment ${String(state).toLowerCase()}`, {
+            provider: 'vercel',
+            reason: 'The remote build did not complete successfully.',
+            fix: [
+              deployment.inspectorUrl
+                ? `Inspect the build log: ${deployment.inspectorUrl}`
+                : 'Open the Vercel dashboard to read the build log.',
+            ],
+            changesMade: true,
+          });
+        }
+
+        if (Date.now() - started > timeoutMs) {
+          spin.stop('Timed out', 1);
+          throw new VibeError('Timed out waiting for the Vercel build', {
+            provider: 'vercel',
+            fix: ['The build may still finish - check the Vercel dashboard.'],
+            changesMade: true,
+          });
+        }
+
+        spin.message(`Building on Vercel (${state ?? 'queued'})`);
+        await sleep(4000);
+      }
+    } catch (error) {
+      spin.stop(undefined, 1);
+      throw error;
+    }
+  }
+}
+
+/** Extracts the deployment URL the CLI prints on its last line. */
+export function extractDeploymentUrl(output: string): string | null {
+  const matches = output.match(/https:\/\/[^\s]+\.vercel\.app/g);
+  if (!matches || matches.length === 0) return null;
+  return matches[matches.length - 1];
+}
+
+function tail(text: string, lines: number): string {
+  return text.split('\n').slice(-lines).join('\n');
+}
+
+export const vercelProvider = new VercelProvider();

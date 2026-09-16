@@ -1,0 +1,129 @@
+/**
+ * Per-project deployment state: .vibe-deploy/state.json
+ *
+ * This is the cache that makes repeated deploys idempotent. It records the ids
+ * of every resource vibe-deploy created or adopted, so the next run reuses them
+ * instead of creating a second Vercel project / Neon database / R2 bucket /
+ * Stripe webhook.
+ *
+ * The file is gitignored and contains NO secrets - only resource identifiers.
+ * If it is deleted, deploys still work: every provider falls back to looking
+ * the resource up by its deterministic name.
+ */
+import { projectStatePath } from '../core/paths.js';
+import { readJson, writeJson } from '../utils/fs.js';
+
+export interface GitHubState {
+  owner?: string;
+  repo?: string;
+  /** Full name 'owner/repo' as confirmed by the API. */
+  fullName?: string;
+  defaultBranch?: string;
+  createdByVibeDeploy?: boolean;
+}
+
+export interface VercelState {
+  projectId?: string;
+  projectName?: string;
+  teamId?: string | null;
+  /** Latest production deployment URL. */
+  productionUrl?: string;
+  latestDeploymentId?: string;
+  createdByVibeDeploy?: boolean;
+}
+
+export interface NeonState {
+  projectId?: string;
+  projectName?: string;
+  branchId?: string;
+  branchName?: string;
+  databaseName?: string;
+  roleName?: string;
+  region?: string;
+  createdByVibeDeploy?: boolean;
+}
+
+export interface StripeState {
+  /** Keyed by environment so test and live never collide. */
+  test?: StripeEnvironmentState;
+  live?: StripeEnvironmentState;
+}
+
+export interface StripeEnvironmentState {
+  accountId?: string;
+  webhookEndpointId?: string;
+  webhookUrl?: string;
+  /** config product key -> Stripe product id. */
+  productIds?: Record<string, string>;
+  /** '<productKey>:<amount>:<currency>:<interval>' -> Stripe price id. */
+  priceIds?: Record<string, string>;
+}
+
+export interface R2State {
+  bucket?: string;
+  accountId?: string;
+  publicUrl?: string;
+  createdByVibeDeploy?: boolean;
+}
+
+export interface ResendState {
+  fromEmail?: string;
+  domainVerified?: boolean;
+}
+
+export interface MigrationState {
+  /** Hash of the last successfully applied migration folder. */
+  lastAppliedHash?: string;
+  lastAppliedAt?: string;
+}
+
+export interface ProjectState {
+  version: 1;
+  projectName?: string;
+  lastDeployAt?: string;
+  lastDeployTarget?: 'production' | 'preview';
+  github?: GitHubState;
+  vercel?: VercelState;
+  neon?: NeonState;
+  stripe?: StripeState;
+  r2?: R2State;
+  resend?: ResendState;
+  migrations?: MigrationState;
+}
+
+const EMPTY: ProjectState = { version: 1 };
+
+export async function readState(projectRoot: string): Promise<ProjectState> {
+  const state = await readJson<ProjectState>(projectStatePath(projectRoot));
+  if (!state || state.version !== 1) return structuredClone(EMPTY);
+  return state;
+}
+
+export async function writeState(projectRoot: string, state: ProjectState): Promise<void> {
+  await writeJson(projectStatePath(projectRoot), state);
+}
+
+/**
+ * Read-modify-write helper. Deployment steps call this after each successful
+ * provisioning step so a later failure never loses the ids already created -
+ * that is what keeps a retried deploy from duplicating resources.
+ */
+export async function updateState(
+  projectRoot: string,
+  mutate: (state: ProjectState) => void,
+): Promise<ProjectState> {
+  const state = await readState(projectRoot);
+  mutate(state);
+  await writeState(projectRoot, state);
+  return state;
+}
+
+/** Deterministic key for a Stripe price, used for idempotent reuse. */
+export function priceKey(
+  productKey: string,
+  amount: number,
+  currency: string,
+  interval?: string,
+): string {
+  return `${productKey}:${amount}:${currency.toLowerCase()}:${interval ?? 'one_time'}`;
+}

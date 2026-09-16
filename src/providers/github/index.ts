@@ -1,0 +1,485 @@
+/**
+ * GitHub provider.
+ *
+ * Responsibilities:
+ *  - authenticate via the `gh` CLI or a Personal Access Token
+ *  - detect the repository the project is already connected to
+ *  - create a repository only when one is genuinely missing
+ *  - push the initial commit so Vercel has something to build
+ *
+ * Explicitly NOT done: renaming, deleting, or re-pointing an existing remote.
+ */
+import { join } from 'node:path';
+import type { VibeConfig } from '../../config/schema.js';
+import { saveCredentials, getCredentials } from '../../credentials/manager.js';
+import type { GitHubCredentials } from '../../credentials/types.js';
+import { logger, colors } from '../../core/logger.js';
+import * as ui from '../../core/ui.js';
+import { VibeError } from '../../utils/errors.js';
+import { registerSecret } from '../../utils/mask.js';
+import { repoName as normaliseRepoName } from '../../utils/slug.js';
+import {
+  gitAddAll,
+  gitCommit,
+  gitInit,
+  gitPush,
+  gitSetRemote,
+  hasGitIdentity,
+  readGitState,
+} from '../../utils/git.js';
+import type {
+  DeploymentContext,
+  PlannedAction,
+  Provider,
+  SetupOptions,
+  ValidationResult,
+} from '../types.js';
+import type { EnvVarSpec } from '../../environment/manifest.js';
+import {
+  fetchIdentity,
+  githubClient,
+  hasGhCli,
+  isGhAuthenticated,
+  missingScopes,
+  readGhToken,
+  resolveToken,
+  runGhLogin,
+} from './client.js';
+
+const REQUIRED_SCOPES = ['repo'];
+
+/** Resolves the target 'owner/repo' for a project. */
+export function resolveRepositoryTarget(
+  config: VibeConfig,
+  fallbackOwner: string,
+): { owner: string; repo: string } {
+  const configured = config.github?.repository;
+  if (configured && configured.includes('/')) {
+    const [owner, repo] = configured.split('/');
+    return { owner: owner.trim(), repo: normaliseRepoName(repo) };
+  }
+  return {
+    owner: fallbackOwner,
+    repo: normaliseRepoName(configured || config.projectName),
+  };
+}
+
+class GitHubProvider implements Provider {
+  readonly id = 'github' as const;
+  readonly title = 'GitHub';
+  readonly category = 'scm' as const;
+  readonly docsUrl = 'https://docs.github.com/rest';
+  readonly summary = 'Source control: creates or links the repository and pushes your code.';
+
+  isEnabled(config: VibeConfig): boolean {
+    return config.services.github;
+  }
+
+  // -------------------------------------------------------------------------
+  // Setup
+  // -------------------------------------------------------------------------
+
+  async authenticate(options: SetupOptions): Promise<void> {
+    ui.heading('GitHub Setup');
+
+    const existing = await getCredentials('github');
+    if (existing && !options.reconfigure) {
+      logger.success(`Already configured (${existing.method === 'cli' ? 'gh CLI' : 'token'})`);
+      return;
+    }
+
+    const cliAvailable = await hasGhCli();
+    const method = await ui.select<'cli' | 'token'>({
+      message: 'Authentication',
+      options: [
+        {
+          value: 'cli',
+          label: 'GitHub CLI',
+          hint: cliAvailable ? 'uses your existing `gh` session' : '`gh` is not installed',
+        },
+        { value: 'token', label: 'Personal Access Token', hint: 'stored in your OS keychain' },
+      ],
+      initialValue: cliAvailable ? 'cli' : 'token',
+      fallback: cliAvailable ? 'cli' : 'token',
+    });
+
+    let token: string;
+
+    if (method === 'cli') {
+      if (!cliAvailable) {
+        throw new VibeError('The GitHub CLI is not installed', {
+          provider: 'github',
+          reason: '`gh` was not found on your PATH.',
+          fix: [
+            'Install it from https://cli.github.com',
+            'Or re-run setup and choose "Personal Access Token".',
+          ],
+        });
+      }
+
+      if (!(await isGhAuthenticated())) {
+        logger.print('');
+        logger.info('Launching `gh auth login` - complete the flow in your browser.');
+        const ok = await runGhLogin();
+        if (!ok) {
+          throw new VibeError('GitHub CLI login did not complete', {
+            provider: 'github',
+            fix: ['Run: gh auth login', 'Then re-run: vibe-deploy setup'],
+          });
+        }
+      }
+
+      const cliToken = await readGhToken();
+      if (!cliToken) {
+        throw new VibeError('Could not read a token from the GitHub CLI', {
+          provider: 'github',
+          fix: ['Run: gh auth login', 'Then re-run: vibe-deploy setup'],
+        });
+      }
+      token = cliToken;
+    } else {
+      token = await ui.password({
+        message: 'Personal Access Token',
+        envVar: 'GITHUB_TOKEN',
+        validate: (value) =>
+          value.length < 20 ? 'That does not look like a GitHub token.' : undefined,
+      });
+      registerSecret(token);
+    }
+
+    let login = '';
+    if (!options.skipValidation) {
+      const identity = await ui.withSpinner('Validating GitHub credentials', async () =>
+        fetchIdentity(token),
+      );
+      login = identity.login;
+
+      logger.success('GitHub authentication successful');
+      logger.success(`Account: ${identity.login}${identity.name ? ` (${identity.name})` : ''}`);
+
+      const missing = missingScopes(identity.scopes, REQUIRED_SCOPES);
+      if (missing.length > 0) {
+        logger.warn(`Token is missing the "${missing.join(', ')}" scope - creating repositories will fail.`);
+      } else if (identity.scopes.length === 0) {
+        logger.info('Fine-grained token detected; permissions are verified when used.');
+      } else {
+        logger.success('Repository access confirmed');
+      }
+    }
+
+    const visibility = await ui.select<'private' | 'public'>({
+      message: 'Default repository visibility',
+      options: [
+        { value: 'private', label: 'Private' },
+        { value: 'public', label: 'Public' },
+      ],
+      initialValue: 'private',
+      fallback: 'private',
+    });
+
+    const record: GitHubCredentials = {
+      method,
+      // In CLI mode the token is fetched on demand, never persisted by us.
+      token: method === 'token' ? token : undefined,
+      login: login || undefined,
+      defaultVisibility: visibility,
+    };
+
+    await saveCredentials('github', record, {
+      account: login || (method === 'cli' ? 'gh CLI session' : undefined),
+      details: { method, visibility },
+    });
+
+    logger.success('GitHub credentials stored securely');
+  }
+
+  // -------------------------------------------------------------------------
+  // Validation
+  // -------------------------------------------------------------------------
+
+  async validate(): Promise<ValidationResult> {
+    const credentials = await getCredentials('github');
+    if (!credentials) {
+      return {
+        ok: false,
+        checks: [],
+        warnings: [],
+        error: 'GitHub is not configured',
+        fix: ['Run: vibe-deploy setup'],
+      };
+    }
+
+    try {
+      const token = await resolveToken(credentials);
+      const identity = await fetchIdentity(token);
+      const warnings: string[] = [];
+
+      const missing = missingScopes(identity.scopes, REQUIRED_SCOPES);
+      if (missing.length > 0) {
+        warnings.push(`Token is missing the "${missing.join(', ')}" scope.`);
+      }
+
+      return {
+        ok: true,
+        account: identity.login,
+        checks: [
+          'GitHub authenticated',
+          `Account: ${identity.login}`,
+          credentials.method === 'cli' ? 'Using gh CLI session' : 'Using stored access token',
+        ],
+        warnings,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        checks: [],
+        warnings: [],
+        error: error instanceof Error ? error.message : String(error),
+        fix:
+          error instanceof VibeError && error.fix.length > 0
+            ? error.fix
+            : ['Run: vibe-deploy setup', 'Then reconfigure GitHub.'],
+      };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Deployment
+  // -------------------------------------------------------------------------
+
+  async plan(context: DeploymentContext): Promise<PlannedAction[]> {
+    const actions: PlannedAction[] = [];
+    const git = await readGitState(context.projectRoot);
+
+    if (!git.installed) {
+      actions.push({
+        provider: 'github',
+        kind: 'verify',
+        title: 'Git is not installed',
+        detail: 'Install git before deploying.',
+      });
+      return actions;
+    }
+
+    if (!git.isRepository) {
+      actions.push({
+        provider: 'github',
+        kind: 'create',
+        title: 'Initialise a local git repository',
+        detail: `git init in ${context.projectRoot}`,
+      });
+    }
+
+    if (git.githubRepo) {
+      actions.push({
+        provider: 'github',
+        kind: 'reuse',
+        title: `Reuse repository ${git.githubRepo.owner}/${git.githubRepo.repo}`,
+        detail: 'Detected from the "origin" remote - no new repository will be created.',
+      });
+    } else {
+      const credentials = await getCredentials('github');
+      const owner = credentials?.login ?? '<your-account>';
+      const target = resolveRepositoryTarget(context.config, owner);
+      actions.push({
+        provider: 'github',
+        kind: 'create',
+        title: `Create repository ${target.owner}/${target.repo}`,
+        detail: `Visibility: ${context.config.github?.visibility ?? credentials?.defaultVisibility ?? 'private'}`,
+      });
+    }
+
+    if (git.isRepository && git.dirtyFiles.length > 0) {
+      actions.push({
+        provider: 'github',
+        kind: 'update',
+        title: `Commit ${git.dirtyFiles.length} changed file(s)`,
+        detail: 'You will be asked to confirm before anything is committed.',
+      });
+    }
+
+    actions.push({
+      provider: 'github',
+      kind: 'update',
+      title: 'Push the current branch to origin',
+    });
+
+    return actions;
+  }
+
+  async provision(context: DeploymentContext): Promise<void> {
+    const { octokit, credentials } = await githubClient();
+    const git = await readGitState(context.projectRoot);
+
+    if (!git.installed) {
+      throw new VibeError('Git is not installed', {
+        provider: 'github',
+        reason: '`git` was not found on your PATH.',
+        fix: ['Install git from https://git-scm.com/downloads', 'Then re-run: vibe-deploy deploy'],
+        changesMade: false,
+      });
+    }
+
+    const defaultBranch = context.config.github?.defaultBranch ?? 'main';
+
+    // --- 1. Local repository ------------------------------------------------
+    if (!git.isRepository) {
+      logger.step('Initialising a local git repository');
+      await gitInit(context.projectRoot, defaultBranch);
+    }
+
+    // --- 2. Remote repository ----------------------------------------------
+    let owner: string;
+    let repo: string;
+
+    const fresh = await readGitState(context.projectRoot);
+
+    if (fresh.githubRepo) {
+      // Already connected: adopt it. Never create a second repository.
+      owner = fresh.githubRepo.owner;
+      repo = fresh.githubRepo.repo;
+
+      const existing = await octokit.rest.repos
+        .get({ owner, repo })
+        .catch(() => null);
+
+      if (!existing) {
+        throw new VibeError(`Repository ${owner}/${repo} is not reachable`, {
+          provider: 'github',
+          reason: 'The "origin" remote points at a repository your token cannot see.',
+          fix: [
+            'Check the remote: git remote -v',
+            'Make sure your GitHub token has access to that repository.',
+          ],
+          changesMade: false,
+        });
+      }
+
+      logger.success(`Repository connected: ${owner}/${repo}`);
+      await context.saveState((state) => {
+        state.github = {
+          ...state.github,
+          owner,
+          repo,
+          fullName: `${owner}/${repo}`,
+          defaultBranch: existing.data.default_branch,
+        };
+      });
+    } else {
+      const identity = await fetchIdentity(await resolveToken(credentials));
+      const target = resolveRepositoryTarget(context.config, identity.login);
+      owner = target.owner;
+      repo = target.repo;
+
+      // Does it already exist under that name? Adopt rather than fail.
+      const existing = await octokit.rest.repos.get({ owner, repo }).catch(() => null);
+
+      if (existing) {
+        logger.success(`Repository already exists: ${owner}/${repo} - reusing it`);
+        await gitSetRemote(context.projectRoot, 'origin', existing.data.clone_url);
+      } else {
+        const visibility =
+          context.config.github?.visibility ?? credentials.defaultVisibility ?? 'private';
+
+        const created =
+          owner === identity.login
+            ? await octokit.rest.repos.createForAuthenticatedUser({
+                name: repo,
+                private: visibility === 'private',
+                auto_init: false,
+                description: `Deployed with vibe-deploy`,
+              })
+            : await octokit.rest.repos.createInOrg({
+                org: owner,
+                name: repo,
+                private: visibility === 'private',
+                auto_init: false,
+              });
+
+        logger.success(`Repository created: ${owner}/${repo} (${visibility})`);
+        await gitSetRemote(context.projectRoot, 'origin', created.data.clone_url);
+
+        await context.saveState((state) => {
+          state.github = { ...state.github, createdByVibeDeploy: true };
+        });
+      }
+
+      await context.saveState((state) => {
+        state.github = { ...state.github, owner, repo, fullName: `${owner}/${repo}` };
+      });
+    }
+
+    // --- 3. Commit + push ---------------------------------------------------
+    await this.commitAndPush(context, defaultBranch);
+  }
+
+  private async commitAndPush(context: DeploymentContext, defaultBranch: string): Promise<void> {
+    const git = await readGitState(context.projectRoot);
+    const branch = git.branch ?? defaultBranch;
+
+    if (git.dirtyFiles.length > 0 || !git.hasCommits) {
+      if (!(await hasGitIdentity(context.projectRoot))) {
+        throw new VibeError('Git has no commit identity configured', {
+          provider: 'github',
+          reason: 'user.name and user.email are not set, so git cannot create a commit.',
+          fix: [
+            'git config --global user.name "Your Name"',
+            'git config --global user.email "you@example.com"',
+          ],
+          changesMade: false,
+        });
+      }
+
+      const label = git.hasCommits
+        ? `Commit ${git.dirtyFiles.length} uncommitted file(s)?`
+        : 'Create the initial commit?';
+
+      const approved = await ui.confirm({ message: label, initialValue: true, fallback: true });
+
+      if (approved) {
+        await gitAddAll(context.projectRoot);
+        const message = git.hasCommits ? 'Deploy via vibe-deploy' : 'Initial commit';
+        const committed = await gitCommit(context.projectRoot, message);
+        if (committed) logger.success(git.hasCommits ? 'Changes committed' : 'Initial commit created');
+      } else if (!git.hasCommits) {
+        throw new VibeError('Nothing to deploy', {
+          provider: 'github',
+          reason: 'The repository has no commits, and creating one was declined.',
+          fix: ['Commit your code, then re-run: vibe-deploy deploy'],
+          changesMade: false,
+        });
+      } else {
+        logger.warn('Deploying the last committed state - uncommitted changes are not included.');
+      }
+    }
+
+    const push = await gitPush(context.projectRoot, 'origin', branch);
+    if (push.ok) {
+      logger.success(`Pushed ${branch} to origin`);
+    } else {
+      throw new VibeError('git push failed', {
+        provider: 'github',
+        reason: push.message,
+        fix: [
+          'Check that you have write access to the repository.',
+          'If the remote has commits you do not, run: git pull --rebase origin ' + branch,
+        ],
+        changesMade: true,
+      });
+    }
+  }
+
+  async configureEnvironment(): Promise<EnvVarSpec[]> {
+    // GitHub contributes no runtime environment variables.
+    return [];
+  }
+}
+
+export const githubProvider: Provider = new GitHubProvider();
+
+/** Path helper used by the doctor command. */
+export function gitignorePath(projectRoot: string): string {
+  return join(projectRoot, '.gitignore');
+}
+
+export { colors };

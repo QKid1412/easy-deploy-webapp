@@ -1,0 +1,264 @@
+/**
+ * Project detection.
+ *
+ * Inspects an existing project to propose a sensible configuration instead of
+ * asking the user to describe a codebase the CLI can read for itself.
+ *
+ * Detection NEVER provisions anything and never writes to the project - it
+ * only produces a suggestion that `vibe-deploy init` presents for approval.
+ */
+import { join } from 'node:path';
+import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
+import { slugify } from '../utils/slug.js';
+import type { VibeConfig } from '../config/schema.js';
+
+export interface PackageJson {
+  name?: string;
+  version?: string;
+  private?: boolean;
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+}
+
+export type SignalId =
+  | 'nextjs'
+  | 'react'
+  | 'vite'
+  | 'typescript'
+  | 'tailwind'
+  | 'drizzle'
+  | 'prisma'
+  | 'postgres'
+  | 'neon'
+  | 'stripe'
+  | 'r2'
+  | 's3'
+  | 'upload'
+  | 'resend'
+  | 'nodemailer'
+  | 'git'
+  | 'vercel';
+
+export interface DetectionSignal {
+  id: SignalId;
+  label: string;
+  present: boolean;
+  /** Where the evidence came from, shown with `--verbose`. */
+  evidence?: string;
+}
+
+export interface DetectionResult {
+  projectRoot: string;
+  packageJson: PackageJson | null;
+  /** Name suggested for the project (package.json name, else folder name). */
+  suggestedName: string;
+  signals: DetectionSignal[];
+  /** Framework preset understood by Vercel, e.g. 'nextjs'. */
+  framework: string | null;
+  packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun';
+  hasGitRepo: boolean;
+  /** Suggested service selection derived from the signals. */
+  suggestion: VibeConfig['services'];
+}
+
+function allDependencies(packageJson: PackageJson | null): Record<string, string> {
+  if (!packageJson) return {};
+  return {
+    ...(packageJson.dependencies ?? {}),
+    ...(packageJson.devDependencies ?? {}),
+  };
+}
+
+function hasDependency(deps: Record<string, string>, ...names: string[]): string | null {
+  for (const name of names) {
+    if (name in deps) return name;
+  }
+  return null;
+}
+
+async function detectPackageManager(projectRoot: string): Promise<DetectionResult['packageManager']> {
+  if (await pathExists(join(projectRoot, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (await pathExists(join(projectRoot, 'yarn.lock'))) return 'yarn';
+  if (await pathExists(join(projectRoot, 'bun.lockb'))) return 'bun';
+  return 'npm';
+}
+
+/** Searches a shallow set of source directories for a text pattern. */
+async function sourceContains(projectRoot: string, pattern: RegExp): Promise<string | null> {
+  const roots = ['app', 'src', 'pages', 'lib', 'server'];
+  const queue: string[] = [];
+
+  for (const root of roots) {
+    const full = join(projectRoot, root);
+    if (await pathExists(full)) queue.push(full);
+  }
+
+  let visited = 0;
+  while (queue.length > 0 && visited < 400) {
+    const current = queue.shift() as string;
+    const entries = await listDir(current);
+
+    for (const entry of entries) {
+      if (entry === 'node_modules' || entry.startsWith('.')) continue;
+      const full = join(current, entry);
+
+      if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry)) {
+        visited += 1;
+        const text = await readText(full);
+        if (text && pattern.test(text)) {
+          return full.slice(projectRoot.length + 1);
+        }
+      } else if (!entry.includes('.')) {
+        queue.push(full);
+      }
+    }
+  }
+
+  return null;
+}
+
+/** Inspects a project directory and proposes a configuration. */
+export async function detectProject(projectRoot: string): Promise<DetectionResult> {
+  const packageJson = await readJson<PackageJson>(join(projectRoot, 'package.json'));
+  const deps = allDependencies(packageJson);
+  const signals: DetectionSignal[] = [];
+
+  const push = (id: SignalId, label: string, evidence: string | null) => {
+    signals.push({ id, label, present: Boolean(evidence), evidence: evidence ?? undefined });
+  };
+
+  // --- Framework -----------------------------------------------------------
+  const nextDep = hasDependency(deps, 'next');
+  const nextConfig = (await pathExists(join(projectRoot, 'next.config.js')))
+    ? 'next.config.js'
+    : (await pathExists(join(projectRoot, 'next.config.mjs')))
+      ? 'next.config.mjs'
+      : (await pathExists(join(projectRoot, 'next.config.ts')))
+        ? 'next.config.ts'
+        : null;
+  push('nextjs', 'Next.js', nextDep ? `package.json (${nextDep})` : nextConfig);
+
+  push('react', 'React', hasDependency(deps, 'react') ? 'package.json (react)' : null);
+  push(
+    'vite',
+    'Vite',
+    hasDependency(deps, 'vite')
+      ? 'package.json (vite)'
+      : (await pathExists(join(projectRoot, 'vite.config.ts')))
+        ? 'vite.config.ts'
+        : null,
+  );
+
+  const tsconfig = (await pathExists(join(projectRoot, 'tsconfig.json'))) ? 'tsconfig.json' : null;
+  push('typescript', 'TypeScript', tsconfig ?? (hasDependency(deps, 'typescript') ? 'package.json' : null));
+  push('tailwind', 'Tailwind CSS', hasDependency(deps, 'tailwindcss') ? 'package.json' : null);
+
+  // --- Database / ORM ------------------------------------------------------
+  const drizzleDep = hasDependency(deps, 'drizzle-orm', 'drizzle-kit');
+  const drizzleConfig = (await pathExists(join(projectRoot, 'drizzle.config.ts')))
+    ? 'drizzle.config.ts'
+    : (await pathExists(join(projectRoot, 'drizzle.config.js')))
+      ? 'drizzle.config.js'
+      : (await pathExists(join(projectRoot, 'drizzle')))
+        ? 'drizzle/'
+        : null;
+  push('drizzle', 'Drizzle ORM', drizzleDep ? `package.json (${drizzleDep})` : drizzleConfig);
+  push('prisma', 'Prisma', hasDependency(deps, 'prisma', '@prisma/client') ? 'package.json' : null);
+
+  const neonDep = hasDependency(deps, '@neondatabase/serverless', 'neon');
+  push('neon', 'Neon driver', neonDep ? `package.json (${neonDep})` : null);
+
+  const pgDep = hasDependency(deps, 'pg', 'postgres', 'postgres.js', '@vercel/postgres');
+  const envMentionsPostgres = await (async () => {
+    for (const file of ['.env.example', '.env.local.example', '.env']) {
+      const text = await readText(join(projectRoot, file));
+      if (text && /DATABASE_URL|POSTGRES_URL/.test(text)) return file;
+    }
+    return null;
+  })();
+  push('postgres', 'PostgreSQL', neonDep ?? pgDep ?? envMentionsPostgres);
+
+  // --- Payments ------------------------------------------------------------
+  const stripeDep = hasDependency(deps, 'stripe', '@stripe/stripe-js', '@stripe/react-stripe-js');
+  const stripeSource = stripeDep ? null : await sourceContains(projectRoot, /\bstripe\b/i);
+  push('stripe', 'Stripe SDK', stripeDep ? `package.json (${stripeDep})` : stripeSource);
+
+  // --- Storage -------------------------------------------------------------
+  const s3Dep = hasDependency(deps, '@aws-sdk/client-s3', 'aws-sdk', '@aws-sdk/s3-request-presigner');
+  const r2Mention = await (async () => {
+    for (const file of ['.env.example', '.env.local.example', '.env']) {
+      const text = await readText(join(projectRoot, file));
+      if (text && /R2_|CLOUDFLARE_/.test(text)) return file;
+    }
+    return null;
+  })();
+  push('s3', 'S3-compatible SDK', s3Dep ? `package.json (${s3Dep})` : null);
+  push('r2', 'Cloudflare R2', r2Mention);
+
+  const uploadSource = await sourceContains(projectRoot, /multipart\/form-data|formData\.get\(|<input[^>]*type=["']file/i);
+  push('upload', 'File upload', s3Dep ?? r2Mention ?? uploadSource);
+
+  // --- Email ---------------------------------------------------------------
+  const resendDep = hasDependency(deps, 'resend');
+  const resendMention = resendDep ? null : await sourceContains(projectRoot, /\bresend\b/i);
+  push('resend', 'Resend', resendDep ? `package.json (${resendDep})` : resendMention);
+  push('nodemailer', 'Nodemailer', hasDependency(deps, 'nodemailer') ? 'package.json' : null);
+
+  // --- Repo / hosting ------------------------------------------------------
+  const hasGitRepo = await pathExists(join(projectRoot, '.git'));
+  push('git', 'Git repository', hasGitRepo ? '.git/' : null);
+  push(
+    'vercel',
+    'Vercel link',
+    (await pathExists(join(projectRoot, '.vercel/project.json'))) ? '.vercel/project.json' : null,
+  );
+
+  const has = (id: SignalId) => signals.find((signal) => signal.id === id)?.present ?? false;
+
+  const framework = has('nextjs') ? 'nextjs' : has('vite') ? 'vite' : has('react') ? 'create-react-app' : null;
+
+  const folderName = projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? 'app';
+  const suggestedName = slugify(packageJson?.name?.replace(/^@[^/]+\//, '') ?? folderName);
+
+  const suggestion: VibeConfig['services'] = {
+    github: true,
+    database: has('postgres') || has('neon') || has('drizzle') ? 'neon' : 'none',
+    orm: has('drizzle') ? 'drizzle' : 'none',
+    payments: has('stripe') ? 'stripe' : 'none',
+    storage: has('r2') || has('s3') || has('upload') ? 'r2' : 'none',
+    email: has('resend') ? 'resend' : 'none',
+  };
+
+  // Drizzle without a database would be inconsistent - see validateConsistency.
+  if (suggestion.orm === 'drizzle' && suggestion.database === 'none') {
+    suggestion.database = 'neon';
+  }
+
+  return {
+    projectRoot,
+    packageJson,
+    suggestedName,
+    signals,
+    framework,
+    packageManager: await detectPackageManager(projectRoot),
+    hasGitRepo,
+    suggestion,
+  };
+}
+
+/** Signals worth showing in the "Detected Project" summary, in order. */
+export const DISPLAY_SIGNALS: SignalId[] = [
+  'nextjs',
+  'react',
+  'vite',
+  'typescript',
+  'tailwind',
+  'drizzle',
+  'postgres',
+  'stripe',
+  'upload',
+  'resend',
+  'git',
+];

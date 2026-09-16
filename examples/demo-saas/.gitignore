@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# secrets - never commit these
+.env
+.env.local
+.env.*.local
+.env.production
+
+# vibe-deploy local state
+.vibe-deploy/
+.vercel
+
+# OS
+.DS_Store
+Thumbs.db

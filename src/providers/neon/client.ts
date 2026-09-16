@@ -1,0 +1,213 @@
+/**
+ * Neon API client (https://api-docs.neon.tech).
+ *
+ * Connection strings returned by this client contain a database password, so
+ * every one of them is registered with the masker the moment it arrives.
+ */
+import { HttpClient } from '../../utils/http.js';
+import { registerSecret } from '../../utils/mask.js';
+import { AuthError } from '../../utils/errors.js';
+import { requireCredentials } from '../../credentials/manager.js';
+import type { NeonCredentials } from '../../credentials/types.js';
+
+export const NEON_API = 'https://console.neon.tech/api/v2';
+export const NEON_API_KEY_URL = 'https://console.neon.tech/app/settings/api-keys';
+
+/** Regions Neon exposes, in the order shown in the setup UI. */
+export const NEON_REGIONS: Array<{ id: string; label: string }> = [
+  { id: 'aws-us-east-1', label: 'US East (N. Virginia)' },
+  { id: 'aws-us-east-2', label: 'US East (Ohio)' },
+  { id: 'aws-us-west-2', label: 'US West (Oregon)' },
+  { id: 'aws-ca-central-1', label: 'Canada (Central)' },
+  { id: 'aws-eu-central-1', label: 'Europe (Frankfurt)' },
+  { id: 'aws-eu-west-2', label: 'Europe (London)' },
+  { id: 'aws-ap-southeast-1', label: 'Asia Pacific (Singapore)' },
+  { id: 'aws-ap-southeast-2', label: 'Asia Pacific (Sydney)' },
+  { id: 'azure-eastus2', label: 'Azure East US 2' },
+  { id: 'azure-gwc', label: 'Azure Germany West Central' },
+];
+
+export interface NeonProject {
+  id: string;
+  name: string;
+  region_id: string;
+  org_id?: string;
+  created_at?: string;
+}
+
+export interface NeonBranch {
+  id: string;
+  name: string;
+  primary?: boolean;
+  default?: boolean;
+  current_state?: string;
+}
+
+export interface NeonDatabase {
+  id: number;
+  name: string;
+  owner_name: string;
+}
+
+export interface NeonRole {
+  name: string;
+  password?: string;
+}
+
+export interface NeonOrganization {
+  id: string;
+  name: string;
+  handle?: string;
+}
+
+export interface NeonConnectionUri {
+  connection_uri: string;
+  connection_parameters?: {
+    database: string;
+    password: string;
+    role: string;
+    host: string;
+    pooler_host?: string;
+  };
+}
+
+export class NeonClient {
+  private readonly http: HttpClient;
+
+  constructor(apiKey: string) {
+    registerSecret(apiKey);
+    this.http = new HttpClient({
+      baseUrl: NEON_API,
+      provider: 'Neon',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+  }
+
+  async getCurrentUser(): Promise<{ id: string; email?: string; login?: string; name?: string }> {
+    return this.http.get('users/me');
+  }
+
+  async listOrganizations(): Promise<NeonOrganization[]> {
+    const response = await this.http.get<{ organizations?: NeonOrganization[] }>(
+      'users/me/organizations',
+      { nullOn: [403, 404] },
+    );
+    return response?.organizations ?? [];
+  }
+
+  async listProjects(orgId?: string | null): Promise<NeonProject[]> {
+    const response = await this.http.get<{ projects: NeonProject[] }>('projects', {
+      query: { limit: 100, org_id: orgId ?? undefined },
+    });
+    return response.projects ?? [];
+  }
+
+  async getProject(projectId: string): Promise<NeonProject | null> {
+    const response = await this.http.get<{ project: NeonProject } | null>(
+      `projects/${encodeURIComponent(projectId)}`,
+      { nullOn: [404] },
+    );
+    return response?.project ?? null;
+  }
+
+  /** Finds a project by exact name. Neon allows duplicates, so we take the oldest. */
+  async findProjectByName(name: string, orgId?: string | null): Promise<NeonProject | null> {
+    const projects = await this.listProjects(orgId);
+    const matches = projects.filter((project) => project.name === name);
+    if (matches.length === 0) return null;
+    return matches.sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''))[0];
+  }
+
+  async createProject(input: {
+    name: string;
+    regionId: string;
+    orgId?: string | null;
+    databaseName?: string;
+  }): Promise<{ project: NeonProject; connectionUris: NeonConnectionUri[] }> {
+    const response = await this.http.post<{
+      project: NeonProject;
+      connection_uris?: NeonConnectionUri[];
+    }>('projects', {
+      project: {
+        name: input.name,
+        region_id: input.regionId,
+        ...(input.orgId ? { org_id: input.orgId } : {}),
+        ...(input.databaseName
+          ? { branch: { database_name: input.databaseName, role_name: 'neondb_owner' } }
+          : {}),
+      },
+    });
+
+    for (const uri of response.connection_uris ?? []) {
+      registerSecret(uri.connection_uri);
+      if (uri.connection_parameters?.password) registerSecret(uri.connection_parameters.password);
+    }
+
+    return { project: response.project, connectionUris: response.connection_uris ?? [] };
+  }
+
+  async listBranches(projectId: string): Promise<NeonBranch[]> {
+    const response = await this.http.get<{ branches: NeonBranch[] }>(
+      `projects/${encodeURIComponent(projectId)}/branches`,
+    );
+    return response.branches ?? [];
+  }
+
+  async listDatabases(projectId: string, branchId: string): Promise<NeonDatabase[]> {
+    const response = await this.http.get<{ databases: NeonDatabase[] }>(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}/databases`,
+    );
+    return response.databases ?? [];
+  }
+
+  async listRoles(projectId: string, branchId: string): Promise<NeonRole[]> {
+    const response = await this.http.get<{ roles: NeonRole[] }>(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}/roles`,
+    );
+    return response.roles ?? [];
+  }
+
+  /**
+   * Fetches a ready-to-use connection string.
+   * `pooled` returns the PgBouncer host, which is what serverless functions
+   * should use - a direct connection exhausts Postgres connections fast.
+   */
+  async getConnectionUri(input: {
+    projectId: string;
+    branchId?: string;
+    databaseName: string;
+    roleName: string;
+    pooled: boolean;
+  }): Promise<string> {
+    const response = await this.http.get<{ uri: string }>(
+      `projects/${encodeURIComponent(input.projectId)}/connection_uri`,
+      {
+        query: {
+          branch_id: input.branchId,
+          database_name: input.databaseName,
+          role_name: input.roleName,
+          pooled: input.pooled,
+        },
+      },
+    );
+
+    registerSecret(response.uri);
+    return response.uri;
+  }
+}
+
+/** Builds a client from the stored credentials. */
+export async function neonClient(): Promise<{ client: NeonClient; credentials: NeonCredentials }> {
+  const credentials = await requireCredentials('neon');
+  if (!credentials.apiKey) {
+    throw new AuthError('Neon', 'The stored Neon credential has no API key.', {
+      fix: ['Run: vibe-deploy setup', 'Then reconfigure Neon.'],
+    });
+  }
+  return { client: new NeonClient(credentials.apiKey), credentials };
+}
+
+/** Human label for a region id. */
+export function regionLabel(regionId: string): string {
+  return NEON_REGIONS.find((region) => region.id === regionId)?.label ?? regionId;
+}

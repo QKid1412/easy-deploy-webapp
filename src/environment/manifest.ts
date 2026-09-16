@@ -1,0 +1,266 @@
+/**
+ * Environment variable manifest.
+ *
+ * Every provider contributes `EnvVarSpec`s; the manifest merges them, validates
+ * them, and hands the result to the hosting provider.
+ *
+ * The rule that matters most: a variable marked `sensitive` may never be
+ * exposed to the browser. Next.js inlines anything prefixed `NEXT_PUBLIC_`
+ * into the client bundle, so putting a secret there leaks it permanently to
+ * every visitor. `validate()` makes that a hard error, not a warning.
+ */
+import { mask, previewConnectionString, previewSecret } from '../utils/mask.js';
+
+export type EnvTarget = 'development' | 'preview' | 'production';
+
+export const ALL_TARGETS: EnvTarget[] = ['development', 'preview', 'production'];
+
+export interface EnvVarSpec {
+  key: string;
+  value: string;
+  /** Environments this value applies to. */
+  targets: EnvTarget[];
+  /** Server-only secret. Never allowed in a client-exposed variable. */
+  sensitive: boolean;
+  /** Provider id that produced this variable. */
+  source: string;
+  /** Short human description, shown by `vibe-deploy env`. */
+  description?: string;
+  /** Render as a connection string when previewing. */
+  connectionString?: boolean;
+}
+
+export interface EnvIssue {
+  level: 'error' | 'warning';
+  key: string;
+  message: string;
+  fix?: string;
+}
+
+/** Prefixes that make a variable readable by browser code. */
+const CLIENT_EXPOSED_PREFIXES = ['NEXT_PUBLIC_', 'PUBLIC_', 'VITE_', 'REACT_APP_', 'GATSBY_', 'EXPO_PUBLIC_'];
+
+export function isClientExposed(key: string): boolean {
+  return CLIENT_EXPOSED_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/** Key names that are secrets regardless of who set them. */
+const SECRET_KEY_PATTERN =
+  /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL|CONNECTION_STRING)/i;
+
+export function looksSecret(key: string): boolean {
+  return SECRET_KEY_PATTERN.test(key);
+}
+
+export class EnvManifest {
+  private readonly vars = new Map<string, EnvVarSpec>();
+
+  /**
+   * Adds a variable. Later writers win, but a conflicting value from a
+   * different provider is reported by `validate()` rather than silently
+   * overwritten.
+   */
+  add(spec: EnvVarSpec): this {
+    const existing = this.vars.get(spec.key);
+    if (existing && existing.value !== spec.value && existing.source !== spec.source) {
+      this.conflicts.push({
+        level: 'warning',
+        key: spec.key,
+        message: `Set by both "${existing.source}" and "${spec.source}" with different values; "${spec.source}" wins.`,
+      });
+    }
+    this.vars.set(spec.key, spec);
+    return this;
+  }
+
+  addMany(specs: EnvVarSpec[]): this {
+    for (const spec of specs) this.add(spec);
+    return this;
+  }
+
+  private readonly conflicts: EnvIssue[] = [];
+
+  has(key: string): boolean {
+    return this.vars.has(key);
+  }
+
+  get(key: string): EnvVarSpec | undefined {
+    return this.vars.get(key);
+  }
+
+  keys(): string[] {
+    return [...this.vars.keys()].sort();
+  }
+
+  entries(): EnvVarSpec[] {
+    return this.keys().map((key) => this.vars.get(key) as EnvVarSpec);
+  }
+
+  /** Variables that apply to a specific target. */
+  forTarget(target: EnvTarget): EnvVarSpec[] {
+    return this.entries().filter((spec) => spec.targets.includes(target));
+  }
+
+  size(): number {
+    return this.vars.size;
+  }
+
+  /**
+   * Validates the manifest.
+   * Errors block the deployment; warnings are printed and the deploy continues.
+   */
+  validate(required: string[] = []): EnvIssue[] {
+    const issues: EnvIssue[] = [...this.conflicts];
+
+    for (const spec of this.entries()) {
+      if (!/^[A-Z_][A-Z0-9_]*$/i.test(spec.key)) {
+        issues.push({
+          level: 'error',
+          key: spec.key,
+          message: 'Invalid environment variable name.',
+          fix: 'Use letters, digits and underscores only.',
+        });
+      }
+
+      // The critical rule: secrets must never reach the browser bundle.
+      if (spec.sensitive && isClientExposed(spec.key)) {
+        issues.push({
+          level: 'error',
+          key: spec.key,
+          message:
+            'A server-only secret is about to be exposed to the browser. Client-exposed variables are inlined into the JavaScript bundle.',
+          fix: `Rename it without a public prefix, or mark it non-sensitive only if the value is genuinely public.`,
+        });
+      }
+
+      // A public-prefixed key whose NAME looks secret is almost always a
+      // mistake, even when the provider marked it non-sensitive.
+      if (!spec.sensitive && isClientExposed(spec.key) && looksSecret(spec.key)) {
+        const publishable = /PUBLISHABLE/i.test(spec.key);
+        if (!publishable) {
+          issues.push({
+            level: 'error',
+            key: spec.key,
+            message: 'Client-exposed variable has a secret-looking name.',
+            fix: 'Move the value to a server-only variable.',
+          });
+        }
+      }
+
+      if (spec.value === '') {
+        issues.push({
+          level: 'warning',
+          key: spec.key,
+          message: 'Value is empty.',
+          fix: 'Check the provider configuration, or remove the variable.',
+        });
+      }
+
+      if (spec.targets.length === 0) {
+        issues.push({
+          level: 'warning',
+          key: spec.key,
+          message: 'No environments selected; the variable will not be pushed.',
+        });
+      }
+    }
+
+    for (const key of required) {
+      if (!this.vars.has(key)) {
+        issues.push({
+          level: 'error',
+          key,
+          message: 'Required environment variable is missing.',
+          fix: `Enable the provider that supplies ${key}, or add it to env.public in vibe.config.ts if it is not a secret.`,
+        });
+      }
+    }
+
+    return issues;
+  }
+
+  /** True when validation produced no errors. */
+  isValid(required: string[] = []): boolean {
+    return this.validate(required).every((issue) => issue.level !== 'error');
+  }
+
+  /** Human-readable, fully masked listing. */
+  toMaskedLines(): string[] {
+    return this.entries().map((spec) => {
+      const preview = spec.connectionString
+        ? previewConnectionString(spec.value)
+        : spec.sensitive
+          ? previewSecret(spec.value)
+          : mask(spec.value);
+      return `${spec.key}=${preview}`;
+    });
+  }
+
+  /**
+   * Renders a real `.env` file. Only called when the user explicitly asks
+   * (`vibe-deploy env pull`) and always into a gitignored path.
+   */
+  toDotEnv(target: EnvTarget, header?: string): string {
+    const lines: string[] = [];
+    if (header) {
+      lines.push(...header.split('\n').map((line) => `# ${line}`));
+      lines.push('');
+    }
+
+    const bySource = new Map<string, EnvVarSpec[]>();
+    for (const spec of this.forTarget(target)) {
+      const list = bySource.get(spec.source) ?? [];
+      list.push(spec);
+      bySource.set(spec.source, list);
+    }
+
+    for (const [source, specs] of [...bySource.entries()].sort()) {
+      lines.push(`# --- ${source} ---`);
+      for (const spec of specs) {
+        if (spec.description) lines.push(`# ${spec.description}`);
+        lines.push(`${spec.key}=${quoteIfNeeded(spec.value)}`);
+      }
+      lines.push('');
+    }
+
+    return `${lines.join('\n').trimEnd()}\n`;
+  }
+
+  /** Renders a `.env.example` with placeholder values - safe to commit. */
+  toDotEnvExample(): string {
+    const lines = [
+      '# Environment variables used by this project.',
+      '# Real values are provisioned by `vibe-deploy deploy` and stored in Vercel.',
+      '# Pull a local development copy with: vibe-deploy env pull',
+      '',
+    ];
+
+    for (const spec of this.entries()) {
+      if (spec.description) lines.push(`# ${spec.description}`);
+      lines.push(`${spec.key}=`);
+    }
+
+    return `${lines.join('\n').trimEnd()}\n`;
+  }
+}
+
+function quoteIfNeeded(value: string): string {
+  return /[\s"'#]/.test(value) ? JSON.stringify(value) : value;
+}
+
+/** Convenience builder for provider modules. */
+export function envVar(
+  key: string,
+  value: string,
+  options: Partial<Omit<EnvVarSpec, 'key' | 'value'>> & { source: string },
+): EnvVarSpec {
+  return {
+    key,
+    value,
+    targets: options.targets ?? ALL_TARGETS,
+    sensitive: options.sensitive ?? looksSecret(key),
+    source: options.source,
+    description: options.description,
+    connectionString: options.connectionString,
+  };
+}

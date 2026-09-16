@@ -1,0 +1,551 @@
+/**
+ * `vibe-deploy init` - per-project configuration.
+ *
+ * Inspects the project, proposes a configuration, lets the user adjust it, and
+ * writes `vibe.config.ts`. Nothing is provisioned here: init only records
+ * WHICH services the project uses. The first `deploy` does the rest.
+ */
+import { basename } from 'node:path';
+import { logger, colors } from '../../core/logger.js';
+import * as ui from '../../core/ui.js';
+import { findConfigFile, loadConfig } from '../../config/load.js';
+import { ensureGitignore, writeConfigFile } from '../../config/generate.js';
+import { readGlobalConfig } from '../../config/global.js';
+import { parseConfig, type VibeConfig } from '../../config/schema.js';
+import { DISPLAY_SIGNALS, detectProject, type DetectionResult } from '../../detection/detect.js';
+import { getCredentials, listConfiguredProviders } from '../../credentials/manager.js';
+import { NEON_REGIONS } from '../../providers/neon/client.js';
+import { bucketName, isEmail, repoName, slugify } from '../../utils/slug.js';
+import { VibeError } from '../../utils/errors.js';
+import { readGitState } from '../../utils/git.js';
+
+export interface InitOptions {
+  cwd: string;
+  /** Overwrite an existing vibe.config.ts. */
+  force?: boolean;
+  /** Accept the detected configuration without prompting. */
+  yes?: boolean;
+}
+
+export async function initCommand(options: InitOptions): Promise<number> {
+  const projectRoot = options.cwd;
+
+  ui.banner('Configure Project');
+
+  // --- Existing config -----------------------------------------------------
+  const existingPath = await findConfigFile(projectRoot);
+  if (existingPath && !options.force) {
+    logger.warn(`${basename(existingPath)} already exists.`);
+
+    const action = await ui.select<'edit' | 'keep' | 'replace'>({
+      message: 'What would you like to do?',
+      options: [
+        { value: 'edit', label: 'Reconfigure', hint: 'start from the current settings' },
+        { value: 'keep', label: 'Keep it', hint: 'exit without changes' },
+        { value: 'replace', label: 'Start over', hint: 'ignore the current settings' },
+      ],
+      initialValue: 'keep',
+      fallback: 'keep',
+    });
+
+    if (action === 'keep') {
+      logger.print('');
+      logger.info('No changes made.');
+      logger.print(`  Deploy with: ${colors.cyan('vibe-deploy deploy --dry-run')}`);
+      return 0;
+    }
+
+    if (action === 'edit') {
+      const loaded = await loadConfig(projectRoot);
+      return runWizard(projectRoot, loaded?.config, options);
+    }
+  }
+
+  // --- Detection -----------------------------------------------------------
+  const detection = await detectProject(projectRoot);
+  const hasSignals = detection.signals.some((signal) => signal.present);
+
+  if (hasSignals) {
+    renderDetection(detection);
+
+    const choice = await ui.select<'apply' | 'edit' | 'cancel'>({
+      message: 'Apply this configuration?',
+      options: [
+        { value: 'apply', label: 'Yes', hint: 'use the detected services' },
+        { value: 'edit', label: 'Edit', hint: 'choose services manually' },
+        { value: 'cancel', label: 'Cancel' },
+      ],
+      initialValue: 'apply',
+      fallback: 'apply',
+    });
+
+    if (choice === 'cancel') {
+      logger.info('Cancelled. Nothing was written.');
+      return 0;
+    }
+
+    if (choice === 'apply') {
+      return writeConfiguration(
+        projectRoot,
+        await buildConfig(projectRoot, detection, detection.suggestion, { interactive: false }),
+        detection,
+      );
+    }
+  }
+
+  return runWizard(projectRoot, undefined, options, detection);
+}
+
+// ---------------------------------------------------------------------------
+// Detection summary
+// ---------------------------------------------------------------------------
+
+function renderDetection(detection: DetectionResult): void {
+  logger.heading('Detected Project');
+
+  for (const id of DISPLAY_SIGNALS) {
+    const signal = detection.signals.find((candidate) => candidate.id === id);
+    if (!signal) continue;
+    if (signal.present) {
+      logger.success(signal.label);
+    } else {
+      logger.print(`  ${colors.dim('✗')} ${colors.dim(signal.label)}`);
+    }
+  }
+
+  logger.print('');
+  logger.print(colors.dim('Suggested configuration:'));
+  logger.print('');
+
+  const suggestion = detection.suggestion;
+  const lines = [
+    'Vercel',
+    suggestion.database === 'neon' ? 'Neon' : null,
+    suggestion.orm === 'drizzle' ? 'Drizzle' : null,
+    suggestion.payments === 'stripe' ? 'Stripe' : null,
+    suggestion.storage === 'r2' ? 'Cloudflare R2' : null,
+    suggestion.email === 'resend' ? 'Resend' : null,
+    suggestion.github ? 'GitHub' : null,
+  ].filter(Boolean) as string[];
+
+  for (const line of lines) logger.print(`  ${line}`);
+  logger.print('');
+}
+
+// ---------------------------------------------------------------------------
+// Interactive wizard
+// ---------------------------------------------------------------------------
+
+async function runWizard(
+  projectRoot: string,
+  current: VibeConfig | undefined,
+  options: InitOptions,
+  detection?: DetectionResult,
+): Promise<number> {
+  const detected = detection ?? (await detectProject(projectRoot));
+  const defaults = current?.services ?? detected.suggestion;
+
+  const projectName = await ui.text({
+    message: 'Project name',
+    initialValue: current?.projectName ?? detected.suggestedName,
+    fallback: current?.projectName ?? detected.suggestedName,
+    validate: (value) =>
+      value.trim().length === 0 ? 'Project name is required.' : undefined,
+  });
+
+  logger.print('');
+  logger.print(colors.dim('Deployment: Vercel'));
+
+  const database = await ui.select<'neon' | 'none'>({
+    message: 'Database',
+    options: [
+      { value: 'neon', label: 'Neon PostgreSQL' },
+      { value: 'none', label: 'None' },
+    ],
+    initialValue: defaults.database,
+    fallback: defaults.database,
+  });
+
+  const orm =
+    database === 'none'
+      ? ('none' as const)
+      : await ui.select<'drizzle' | 'none'>({
+          message: 'ORM',
+          options: [
+            { value: 'drizzle', label: 'Drizzle' },
+            { value: 'none', label: 'None' },
+          ],
+          initialValue: defaults.orm,
+          fallback: defaults.orm,
+        });
+
+  const payments = await ui.select<'stripe' | 'none'>({
+    message: 'Payments',
+    options: [
+      { value: 'stripe', label: 'Stripe' },
+      { value: 'none', label: 'None' },
+    ],
+    initialValue: defaults.payments,
+    fallback: defaults.payments,
+  });
+
+  const storage = await ui.select<'r2' | 'none'>({
+    message: 'Storage',
+    options: [
+      { value: 'r2', label: 'Cloudflare R2' },
+      { value: 'none', label: 'None' },
+    ],
+    initialValue: defaults.storage,
+    fallback: defaults.storage,
+  });
+
+  const email = await ui.select<'resend' | 'none'>({
+    message: 'Email',
+    options: [
+      { value: 'resend', label: 'Resend' },
+      { value: 'none', label: 'None' },
+    ],
+    initialValue: defaults.email,
+    fallback: defaults.email,
+  });
+
+  const github = await ui.confirm({
+    message: 'Use GitHub?',
+    initialValue: defaults.github,
+    fallback: defaults.github,
+  });
+
+  const services: VibeConfig['services'] = { github, database, orm, payments, storage, email };
+  const config = await buildConfig(
+    projectRoot,
+    { ...detected, suggestedName: slugify(projectName) },
+    services,
+    { interactive: true, current },
+  );
+
+  return writeConfiguration(projectRoot, config, detected);
+}
+
+// ---------------------------------------------------------------------------
+// Per-service configuration
+// ---------------------------------------------------------------------------
+
+interface BuildOptions {
+  interactive: boolean;
+  current?: VibeConfig;
+}
+
+async function buildConfig(
+  projectRoot: string,
+  detection: DetectionResult,
+  services: VibeConfig['services'],
+  options: BuildOptions,
+): Promise<VibeConfig> {
+  const globalConfig = await readGlobalConfig();
+  const configured = new Set(await listConfiguredProviders());
+  const current = options.current;
+  const projectName = current?.projectName ?? detection.suggestedName;
+
+  const draft: Record<string, unknown> = {
+    version: 1,
+    projectName,
+    deployment: {
+      provider: 'vercel',
+      framework: detection.framework,
+      domains: current?.deployment.domains ?? [],
+    },
+    services,
+    healthCheckPath: current?.healthCheckPath ?? '/api/health',
+  };
+
+  // --- GitHub --------------------------------------------------------------
+  if (services.github) {
+    const git = await readGitState(projectRoot);
+    const existingRepo = git.githubRepo
+      ? `${git.githubRepo.owner}/${git.githubRepo.repo}`
+      : current?.github?.repository;
+
+    if (git.githubRepo && options.interactive) {
+      logger.print('');
+      logger.info(`Connected repository detected: ${existingRepo}`);
+      logger.print(colors.dim('  It will be reused - no new repository is created.'));
+    }
+
+    const visibility =
+      existingRepo || !options.interactive
+        ? (current?.github?.visibility ?? globalConfig.defaults.githubVisibility)
+        : await ui.select<'private' | 'public'>({
+            message: 'Repository visibility',
+            options: [
+              { value: 'private', label: 'Private' },
+              { value: 'public', label: 'Public' },
+            ],
+            initialValue: globalConfig.defaults.githubVisibility,
+            fallback: globalConfig.defaults.githubVisibility,
+          });
+
+    draft.github = {
+      repository: existingRepo ?? repoName(projectName),
+      visibility,
+      createIfMissing: true,
+      defaultBranch: git.branch ?? 'main',
+    };
+  }
+
+  // --- Neon ----------------------------------------------------------------
+  if (services.database === 'neon') {
+    let projectId = current?.database?.neon.projectId;
+    let region = current?.database?.neon.region ?? globalConfig.defaults.neonRegion;
+
+    if (options.interactive) {
+      ui.heading('Neon');
+
+      const mode = await ui.select<'create' | 'existing'>({
+        message: 'Neon database',
+        options: [
+          { value: 'create', label: 'Create new database', hint: 'provisioned on first deploy' },
+          { value: 'existing', label: 'Use existing database' },
+        ],
+        initialValue: projectId ? 'existing' : 'create',
+        fallback: projectId ? 'existing' : 'create',
+      });
+
+      if (mode === 'existing' && configured.has('neon')) {
+        const picked = await pickNeonProject();
+        if (picked) {
+          projectId = picked.id;
+          region = picked.region;
+        }
+      } else if (mode === 'existing') {
+        logger.warn('Neon is not configured yet - run `vibe-deploy setup` first.');
+      } else {
+        region = await ui.select<string>({
+          message: 'Region',
+          options: NEON_REGIONS.map((entry) => ({
+            value: entry.id,
+            label: entry.label,
+            hint: entry.id,
+          })),
+          initialValue: region,
+          fallback: region,
+        });
+        projectId = undefined;
+      }
+    }
+
+    draft.database = {
+      neon: {
+        projectId,
+        projectName: current?.database?.neon.projectName ?? slugify(projectName),
+        region,
+        branch: current?.database?.neon.branch ?? 'main',
+        databaseName: current?.database?.neon.databaseName ?? 'neondb',
+        pooled: current?.database?.neon.pooled ?? true,
+      },
+    };
+  }
+
+  // --- Stripe --------------------------------------------------------------
+  if (services.payments === 'stripe') {
+    let environment = current?.payments?.stripe.environment ?? globalConfig.defaults.stripeEnvironment;
+    let createProducts = current?.payments?.stripe.createProducts ?? false;
+    let webhookEnabled = current?.payments?.stripe.webhook.enabled ?? true;
+
+    if (options.interactive) {
+      ui.heading('Stripe');
+
+      environment = await ui.select<'test' | 'live'>({
+        message: 'Environment',
+        options: [
+          { value: 'test', label: 'Test', hint: 'no real charges' },
+          { value: 'live', label: 'Live', hint: 'real money' },
+        ],
+        initialValue: environment,
+        fallback: environment,
+      });
+
+      createProducts = await ui.confirm({
+        message: 'Create Stripe products automatically?',
+        initialValue: createProducts,
+        fallback: createProducts,
+      });
+
+      webhookEnabled = await ui.confirm({
+        message: 'Configure webhook?',
+        initialValue: webhookEnabled,
+        fallback: webhookEnabled,
+      });
+    }
+
+    draft.payments = {
+      stripe: {
+        environment,
+        createProducts,
+        products: current?.payments?.stripe.products ?? [],
+        webhook: {
+          enabled: webhookEnabled,
+          path: current?.payments?.stripe.webhook.path ?? '/api/stripe/webhook',
+          events: current?.payments?.stripe.webhook.events ?? [
+            'checkout.session.completed',
+            'customer.subscription.created',
+            'customer.subscription.updated',
+            'customer.subscription.deleted',
+            'invoice.payment_succeeded',
+            'invoice.payment_failed',
+          ],
+        },
+      },
+    };
+  }
+
+  // --- Cloudflare R2 -------------------------------------------------------
+  if (services.storage === 'r2') {
+    let bucket = current?.storage?.r2.bucket ?? bucketName(projectName);
+    let publicAccess = current?.storage?.r2.publicAccess ?? globalConfig.defaults.r2PublicAccess;
+
+    if (options.interactive) {
+      ui.heading('Cloudflare R2');
+
+      bucket = await ui.text({
+        message: 'Bucket name',
+        initialValue: bucket,
+        fallback: bucket,
+        validate: (value) =>
+          /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(value.trim())
+            ? undefined
+            : 'Use 3-63 lowercase letters, digits and hyphens.',
+      });
+
+      publicAccess = await ui.select<'private' | 'public'>({
+        message: 'Public access',
+        options: [
+          { value: 'private', label: 'Private', hint: 'signed URLs only (recommended)' },
+          { value: 'public', label: 'Public', hint: 'anyone with the URL can read' },
+        ],
+        initialValue: publicAccess,
+        fallback: publicAccess,
+      });
+    }
+
+    draft.storage = {
+      r2: {
+        bucket,
+        publicAccess,
+        publicUrl: current?.storage?.r2.publicUrl,
+        createIfMissing: true,
+      },
+    };
+  }
+
+  // --- Resend --------------------------------------------------------------
+  if (services.email === 'resend') {
+    const credentials = configured.has('resend') ? await getCredentials('resend') : null;
+    let fromEmail = current?.email?.resend.fromEmail ?? credentials?.fromEmail;
+
+    if (options.interactive) {
+      ui.heading('Resend');
+      fromEmail = await ui.text({
+        message: 'From email',
+        initialValue: fromEmail ?? 'onboarding@resend.dev',
+        fallback: fromEmail ?? 'onboarding@resend.dev',
+        validate: (value) => (isEmail(value) ? undefined : 'Enter a valid email address.'),
+      });
+    }
+
+    draft.email = { resend: { fromEmail } };
+  }
+
+  // --- Migrations ----------------------------------------------------------
+  if (services.orm === 'drizzle') {
+    draft.migrations = {
+      enabled: true,
+      directory: current?.migrations?.directory ?? 'drizzle',
+      generate: current?.migrations?.generate ?? true,
+      allowDestructive: false,
+    };
+  }
+
+  const parsed = parseConfig(draft);
+  if (!parsed.success || !parsed.config) {
+    throw new VibeError('Could not build a valid configuration', {
+      reason: parsed.issues.map((issue) => `${issue.path}: ${issue.message}`).join('\n'),
+      fix: ['This is a bug - please report it with the output above.'],
+    });
+  }
+
+  return parsed.config;
+}
+
+/** Lists Neon projects so the user can attach to an existing database. */
+async function pickNeonProject(): Promise<{ id: string; region: string } | null> {
+  try {
+    const { neonClient } = await import('../../providers/neon/client.js');
+    const { client, credentials } = await neonClient();
+    const projects = await client.listProjects(credentials.orgId);
+
+    if (projects.length === 0) {
+      logger.warn('No existing Neon projects found - one will be created on first deploy.');
+      return null;
+    }
+
+    const choice = await ui.select<string>({
+      message: 'Select a Neon project',
+      options: projects.map((project) => ({
+        value: project.id,
+        label: project.name,
+        hint: project.region_id,
+      })),
+      fallback: projects[0].id,
+    });
+
+    const picked = projects.find((project) => project.id === choice);
+    return picked ? { id: picked.id, region: picked.region_id } : null;
+  } catch (error) {
+    logger.warn(`Could not list Neon projects: ${error instanceof Error ? error.message : error}`);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+async function writeConfiguration(
+  projectRoot: string,
+  config: VibeConfig,
+  detection: DetectionResult,
+): Promise<number> {
+  const filePath = await writeConfigFile(projectRoot, config);
+  const added = await ensureGitignore(projectRoot);
+
+  logger.heading('Project Configured');
+  logger.success(`Wrote ${basename(filePath)}`);
+  if (added.length > 0) {
+    logger.success(`Updated .gitignore (${added.length} entr${added.length === 1 ? 'y' : 'ies'})`);
+  }
+
+  logger.print('');
+  logger.print(colors.dim('Services:'));
+  logger.print(`  ${colors.green('✓')} Vercel`);
+  if (config.services.github) logger.print(`  ${colors.green('✓')} GitHub`);
+  if (config.services.database === 'neon') logger.print(`  ${colors.green('✓')} Neon PostgreSQL`);
+  if (config.services.orm === 'drizzle') logger.print(`  ${colors.green('✓')} Drizzle ORM`);
+  if (config.services.payments === 'stripe') logger.print(`  ${colors.green('✓')} Stripe`);
+  if (config.services.storage === 'r2') logger.print(`  ${colors.green('✓')} Cloudflare R2`);
+  if (config.services.email === 'resend') logger.print(`  ${colors.green('✓')} Resend`);
+
+  if (!detection.hasGitRepo) {
+    logger.print('');
+    logger.info('No git repository yet - one will be initialised on first deploy.');
+  }
+
+  logger.print('');
+  logger.print(colors.dim('No secrets were written. vibe.config.ts is safe to commit.'));
+  logger.print('');
+  logger.print(colors.bold('Next steps:'));
+  logger.print(`  ${colors.cyan('vibe-deploy deploy --dry-run')}   preview the deployment plan`);
+  logger.print(`  ${colors.cyan('vibe-deploy deploy')}             deploy to production`);
+  logger.print('');
+
+  return 0;
+}
