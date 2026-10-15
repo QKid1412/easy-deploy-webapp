@@ -1,0 +1,132 @@
+/**
+ * The success screen.
+ *
+ *   ╭──────────────────────────────────────────────╮
+ *   │              🎉 You're Live!                 │
+ *   ╰──────────────────────────────────────────────╯
+ *
+ *   Your application:
+ *   https://my-app.vercel.app
+ *
+ *   ✓ Website deployed
+ *   ✓ Database connected ...
+ *
+ *   ❯ 🌐 Open my website / 📊 Open Vercel / ... / Done
+ */
+import { colors } from '../core/logger.js';
+import * as ui from '../core/ui.js';
+import { isAdvanced } from '../core/mode.js';
+import { openUrl } from '../core/browser.js';
+import { deploymentLogPath } from '../core/paths.js';
+import type { VibeConfig } from '../config/schema.js';
+import type { ProjectState } from '../deployment/state.js';
+import type { DeployResult } from '../deployment/engine.js';
+import { readText } from '../utils/fs.js';
+import { PROVIDER_GUIDES } from '../guide/catalog.js';
+import { blank, caution, done, say } from './shared.js';
+
+function dashboardUrl(id: keyof typeof PROVIDER_GUIDES, config: VibeConfig, state: ProjectState): string {
+  switch (id) {
+    case 'neon':
+      return state.neon?.projectId
+        ? `https://console.neon.tech/app/projects/${state.neon.projectId}`
+        : PROVIDER_GUIDES.neon.dashboardUrl;
+    case 'stripe':
+      return config.payments?.stripe.environment === 'live'
+        ? 'https://dashboard.stripe.com/payments'
+        : 'https://dashboard.stripe.com/test/payments';
+    case 'github':
+      return state.github?.fullName ? `https://github.com/${state.github.fullName}` : PROVIDER_GUIDES.github.dashboardUrl;
+    default:
+      return PROVIDER_GUIDES[id].dashboardUrl;
+  }
+}
+
+/** Resource ids, for Advanced Mode only. */
+function renderResources(state: ProjectState): void {
+  const rows: Array<[string, string | undefined]> = [
+    ['GitHub repository', state.github?.fullName],
+    ['Vercel project', state.vercel?.projectId],
+    ['Vercel deployment', state.vercel?.latestDeploymentId],
+    ['Neon project', state.neon?.projectId],
+    ['Neon branch', state.neon?.branchId],
+    ['Stripe webhook', state.stripe?.test?.webhookEndpointId ?? state.stripe?.live?.webhookEndpointId],
+    ['R2 bucket', state.r2?.bucket],
+  ];
+  const present = rows.filter(([, value]) => value);
+  if (present.length === 0) return;
+  blank();
+  say(colors.dim('Resources:'));
+  for (const [label, value] of present) say(colors.dim(`  ${label.padEnd(18)} ${value}`));
+}
+
+export async function showSuccess(
+  projectRoot: string,
+  config: VibeConfig,
+  state: ProjectState,
+  result: DeployResult,
+): Promise<void> {
+  ui.banner("🎉 You're Live!");
+
+  say('Your application:');
+  blank();
+  say(colors.cyan(colors.bold(result.url ?? '(no URL returned)')));
+  blank();
+
+  done('Website deployed');
+  if (config.services.database === 'neon') done('Database connected');
+  if (config.services.payments === 'stripe') done('Payments connected');
+  if (config.services.storage === 'r2') done('File storage connected');
+  if (config.services.email === 'resend') done('Email connected');
+  if (config.services.github) done('Code saved to GitHub');
+
+  if (result.healthy === false) {
+    blank();
+    caution("The website hasn't answered yet - new sites can take a minute to wake up.");
+  }
+  if (config.services.payments === 'stripe' && config.payments?.stripe.environment !== 'live') {
+    blank();
+    say(colors.dim('Payments are in test mode: try them with the card 4242 4242 4242 4242.'));
+  }
+
+  if (isAdvanced()) renderResources(state);
+
+  const options: Array<ui.SelectOption<string>> = [
+    ...(result.url ? [{ value: 'site', label: '🌐 Open my website' }] : []),
+    { value: 'vercel', label: '📊 Open Vercel' },
+    ...(config.services.github ? [{ value: 'github', label: '🐙 Open GitHub' }] : []),
+    ...(config.services.payments === 'stripe' ? [{ value: 'stripe', label: '💳 Open Stripe' }] : []),
+    ...(config.services.database === 'neon' ? [{ value: 'neon', label: '🗄️  Open Neon' }] : []),
+    ...(config.services.storage === 'r2' ? [{ value: 'cloudflare-r2', label: '📁 Open Cloudflare' }] : []),
+    ...(config.services.email === 'resend' ? [{ value: 'resend', label: '📧 Open Resend' }] : []),
+    { value: 'logs', label: '📜 View detailed logs' },
+    { value: 'done', label: 'Done' },
+  ];
+
+  for (;;) {
+    blank();
+    const choice = await ui.select<string>({
+      message: 'What would you like to do?',
+      options,
+      initialValue: options[0].value,
+      fallback: 'done',
+    });
+
+    if (choice === 'done') break;
+    if (choice === 'site' && result.url) {
+      await openUrl(result.url, 'your website');
+    } else if (choice === 'logs') {
+      const log = await readText(deploymentLogPath(projectRoot));
+      blank();
+      if (log) for (const line of log.trim().split('\n')) say(colors.dim(line));
+      else say(colors.dim('No log was saved for this deployment.'));
+    } else {
+      const id = choice as keyof typeof PROVIDER_GUIDES;
+      await openUrl(dashboardUrl(id, config, state), PROVIDER_GUIDES[id].name);
+    }
+  }
+
+  blank();
+  say(`Next time, just run ${colors.cyan('vibe-deploy')} again - your changes go live in one step.`);
+  blank();
+}

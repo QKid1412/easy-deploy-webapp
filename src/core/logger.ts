@@ -28,11 +28,57 @@ export const symbols = {
   arrow: pc.dim('→'),
 } as const;
 
+/** Receives every line instead of the process streams (tests). */
+export type OutputSink = (line: string, stream: 'stdout' | 'stderr') => void;
+
 class Logger {
   private level: LogLevel = 'info';
   private jsonMode = false;
   private buffer: string[] = [];
   private capturing = false;
+  private sink: OutputSink | null = null;
+  private consoleSuppressed = false;
+  private writes = 0;
+
+  /** Redirects all output to `sink`; pass null to restore the real streams. */
+  setSink(sink: OutputSink | null): void {
+    this.sink = sink;
+  }
+
+  /**
+   * While suppressed, info and debug lines are still captured for the deploy
+   * log but are not printed. Warnings and errors always print. Beginner-mode
+   * deploys use this so a progress view replaces the raw provider output.
+   */
+  setConsoleSuppressed(value: boolean): void {
+    this.consoleSuppressed = value;
+  }
+
+  isConsoleSuppressed(): boolean {
+    return this.consoleSuppressed;
+  }
+
+  /**
+   * Increments on every line that reaches the terminal. The progress view
+   * compares it between renders to know whether it can redraw in place.
+   */
+  outputCount(): number {
+    return this.writes;
+  }
+
+  /** Records output written by something other than the logger (prompts). */
+  noteExternalOutput(): void {
+    this.writes += 1;
+  }
+
+  private write(text: string, stream: 'stdout' | 'stderr'): void {
+    this.writes += 1;
+    if (this.sink) {
+      this.sink(text, stream);
+      return;
+    }
+    (stream === 'stderr' ? process.stderr : process.stdout).write(`${text}\n`);
+  }
 
   setLevel(level: LogLevel): void {
     this.level = level;
@@ -72,13 +118,28 @@ class Logger {
     const safe = mask(line);
     if (this.capturing) this.buffer.push(stripAnsi(safe));
     if (!this.shouldLog(level)) return;
-    const stream = level === 'error' || level === 'warn' ? process.stderr : process.stdout;
-    stream.write(`${safe}\n`);
+    if (this.consoleSuppressed && (level === 'info' || level === 'debug')) return;
+    this.write(safe, level === 'error' || level === 'warn' ? 'stderr' : 'stdout');
   }
 
   /** Raw line, no prefix. */
   print(line = ''): void {
     this.emit(line);
+  }
+
+  /**
+   * Writes a UI line that bypasses console suppression and is not captured in
+   * the deploy log - used by the progress view. Still masked.
+   */
+  render(line = ''): void {
+    if (this.jsonMode || this.level === 'silent') return;
+    this.write(mask(line), 'stdout');
+  }
+
+  /** Writes raw text with no newline (cursor movement for in-place redraws). */
+  renderRaw(text: string): void {
+    if (this.jsonMode || this.level === 'silent' || this.sink) return;
+    process.stdout.write(text);
   }
 
   /**
@@ -142,7 +203,12 @@ class Logger {
 
   /** Emits raw JSON for --json mode, bypassing level filtering. */
   json(value: unknown): void {
-    process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+    const text = JSON.stringify(value, null, 2);
+    if (this.sink) {
+      this.sink(text, 'stdout');
+      return;
+    }
+    process.stdout.write(`${text}\n`);
   }
 }
 

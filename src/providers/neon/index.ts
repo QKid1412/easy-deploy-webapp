@@ -62,6 +62,7 @@ class NeonProvider implements Provider {
     const cliAvailable = await hasCommand('neonctl');
     const method = await ui.select<'apiKey' | 'cli'>({
       message: 'Authentication method',
+      advanced: true,
       options: [
         { value: 'apiKey', label: 'Neon API Key', hint: 'recommended' },
         {
@@ -120,6 +121,7 @@ class NeonProvider implements Provider {
       if (organizations.length > 0) {
         const choice = await ui.select<string>({
           message: 'Organization',
+          advanced: true,
           options: [
             { value: '', label: 'Personal' },
             ...organizations.map((organization) => ({
@@ -142,6 +144,7 @@ class NeonProvider implements Provider {
 
     const defaultRegion = await ui.select<string>({
       message: 'Default region',
+      advanced: true,
       options: NEON_REGIONS.map((region) => ({ value: region.id, label: region.label, hint: region.id })),
       initialValue: 'aws-us-east-2',
       fallback: 'aws-us-east-2',

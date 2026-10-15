@@ -85,11 +85,13 @@ const PATTERNS: PatternRule[] = [
     replace: (_match, scheme, user) => `${scheme}${user}:${REDACTED}@`,
   },
   // KEY=value / "key": "value" where the key name looks sensitive.
-  // The separator group tolerates the closing quote of a JSON key.
+  // The separator group tolerates the closing quote of a JSON key. The value
+  // never includes an ANSI escape: "token:" at the end of a bold heading is
+  // not a secret assignment, and a real value is still masked up to the code.
   {
     name: 'sensitive-assignment',
     pattern:
-      /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL)[A-Za-z0-9_]*)("?\s*[:=]\s*"?)([^\s"',}]+)/gi,
+      /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL)[A-Za-z0-9_]*)("?\s*[:=]\s*"?)([^\s"',}\x1b]+)/gi,
     replace: (_match, key, separator) => `${key}${separator}${REDACTED}`,
   },
   // Authorization headers copied into logs.

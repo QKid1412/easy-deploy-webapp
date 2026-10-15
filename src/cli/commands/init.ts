@@ -230,12 +230,12 @@ async function runWizard(
 // Per-service configuration
 // ---------------------------------------------------------------------------
 
-interface BuildOptions {
+export interface BuildOptions {
   interactive: boolean;
   current?: VibeConfig;
 }
 
-async function buildConfig(
+export async function buildConfig(
   projectRoot: string,
   detection: DetectionResult,
   services: VibeConfig['services'],

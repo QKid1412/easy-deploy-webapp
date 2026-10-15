@@ -270,6 +270,61 @@ tested end to end against real providers rather than stubs.
 
 ---
 
+## The guided layer (Lazy Mode)
+
+`vibe-deploy` with no command, and the classic commands when run
+interactively in Beginner Mode, go through a guided layer that sits on top of
+everything above without changing it:
+
+```text
+src/guide/        plain-English knowledge
+  catalog.ts        what/why/where/permissions for every provider + concept
+  friendly-errors.ts  any error -> headline, explanation, recovery actions
+  stack.ts          the Vibe Deploy Default Stack
+src/detection/
+  requirements.ts   "what does this app NEED?" from imports, env names,
+                    routes, schemas; maps needs -> providers
+src/guided/       the flows
+  home.ts           Lazy Mode menu + first-run welcome
+  accounts.ts       installation-wizard account setup + checklist
+  credentials-menu.ts  see / add / test / reconnect / remove connections
+  configure.ts      plain questions ("Does your app accept payments?")
+  git-setup.ts      "I noticed this project isn't using Git yet"
+  preflight.ts      the Final Check, with fix-it actions
+  progress.ts       installer-style progress view
+  deploy-flow.ts    Just Deploy It: detect -> plan -> connect -> check -> deploy
+  recovery.ts       "Deployment stopped" wizard; retries reuse resources
+  success.ts        "You're Live!" screen
+src/core/mode.ts  Beginner / Advanced Mode
+src/core/browser.ts  opens pages in the system browser (no shell)
+```
+
+Rules the layer follows:
+
+- **Providers do the work; the layer only guides.** Account setup still calls
+  each provider's `authenticate()`; deploys still call the same engine.
+- **Beginner Mode hides, never removes.** Prompts marked `advanced: true`
+  (region, team, auth method, visibility, routine commit confirmations) resolve
+  to their recommended default in Beginner Mode and are asked in Advanced
+  Mode. During a beginner deploy the logger's console output is suppressed and
+  replaced by the progress view, but every line still goes to
+  `.vibe-deploy/last-deploy.log`.
+- **The engine reports, the view draws.** `deploy()` emits coarse
+  `ProgressEvent`s and records `state.lastAttempt` (step ids and a masked
+  error - never values). The recovery wizard reads it to explain what
+  succeeded; retries reuse resources through the existing state ids.
+- **Safe is automatic, dangerous is explicit.** Irreversible operations use
+  `ui.confirmDangerous({ phrase })`, which requires typing the phrase exactly.
+- **Scripts and CI are untouched.** `--yes`, `--json`, a non-TTY stdin or
+  Advanced Mode take the classic code paths and error format.
+
+Journey tests (`tests/journeys.test.ts`) drive the real flows and engine
+through `ui.setPromptDriver()` with fake providers installed via
+`useProviders()`; unscripted prompts are answered with their default, which
+is what proves "a user who just presses Enter reaches a live URL".
+
+---
+
 ## Deliberate non-goals
 
 No Kubernetes, no Docker, no Terraform, no microservices, no hosted control

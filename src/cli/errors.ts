@@ -19,8 +19,47 @@
  * merges the two streams.
  */
 import { logger, colors, symbols } from '../core/logger.js';
+import { isBeginner } from '../core/mode.js';
+import { isInteractive } from '../core/ui.js';
+import { explainError } from '../guide/friendly-errors.js';
 import { CancelledError, VibeError, errorMessage } from '../utils/errors.js';
 import { mask } from '../utils/mask.js';
+
+/**
+ * Beginner Mode, interactive terminal: the same failure explained like a
+ * human would ("❌ I couldn't connect to Neon. This usually means..."). CI and
+ * scripted runs keep the precise WHAT / WHY / FIX format below.
+ */
+function renderFriendly(error: unknown): number {
+  const write = (line = '') => logger.printError(line);
+  const friendly = explainError(error);
+
+  write();
+  write(`❌ ${colors.bold(friendly.headline)}`);
+  write();
+  write(friendly.explanation);
+  if (friendly.advice) {
+    write();
+    write(friendly.advice);
+  }
+  write();
+  write(friendly.changesMade ? colors.yellow(friendly.changes) : colors.dim(friendly.changes));
+
+  const steps: string[] = [];
+  if (friendly.actions.some((action) => action.id === 'reconnect')) {
+    steps.push(`Run ${colors.cyan('vibe-deploy')} and choose "🔐 Manage credentials" to reconnect.`);
+  }
+  if (friendly.actions.some((action) => action.id === 'retry')) {
+    steps.push('Run the same command again - anything already set up is reused.');
+  }
+  steps.push(`For technical details, add ${colors.cyan('--advanced')} (or ${colors.cyan('--debug')}).`);
+
+  write();
+  write(colors.dim('What you can do:'));
+  for (const step of steps) write(`  • ${step}`);
+  write();
+  return 1;
+}
 
 /** Renders an error and returns the process exit code. */
 export function renderError(error: unknown, debug = false): number {
@@ -30,6 +69,10 @@ export function renderError(error: unknown, debug = false): number {
     write();
     write(colors.dim('Cancelled. Nothing was changed.'));
     return 130;
+  }
+
+  if (!debug && isBeginner() && isInteractive() && !logger.isJsonMode()) {
+    return renderFriendly(error);
   }
 
   write();

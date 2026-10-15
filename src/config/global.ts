@@ -13,6 +13,13 @@ export interface GlobalConfig {
   setupCompletedAt?: string;
   /** CLI version that wrote this file. */
   cliVersion?: string;
+  /**
+   * How much technical detail the CLI shows. Beginner (the default) hides
+   * keys, resource ids, connection strings and raw logs.
+   */
+  experience?: 'beginner' | 'advanced';
+  /** ISO timestamp of the first time the welcome screen was shown. */
+  welcomedAt?: string;
   defaults: {
     githubVisibility: 'private' | 'public';
     neonRegion: string;
@@ -42,6 +49,8 @@ export async function readGlobalConfig(): Promise<GlobalConfig> {
     version: 1,
     setupCompletedAt: stored.setupCompletedAt,
     cliVersion: stored.cliVersion,
+    experience: stored.experience,
+    welcomedAt: stored.welcomedAt,
     defaults: { ...DEFAULTS.defaults, ...(stored.defaults ?? {}) },
   };
 }

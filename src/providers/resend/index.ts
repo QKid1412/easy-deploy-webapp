@@ -120,6 +120,7 @@ class ResendProvider implements Provider {
 
     const fromEmail = await ui.text({
       message: 'Default From Email',
+      advanced: true,
       placeholder: suggested ? `hello@${suggested}` : 'onboarding@resend.dev',
       initialValue: suggested ? `hello@${suggested}` : 'onboarding@resend.dev',
       fallback: 'onboarding@resend.dev',

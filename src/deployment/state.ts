@@ -77,11 +77,29 @@ export interface MigrationState {
   lastAppliedAt?: string;
 }
 
+/**
+ * What happened during the most recent deploy attempt. Drives the recovery
+ * wizard ("the database was created, but the Vercel deployment failed") and
+ * lets a retry say what it is reusing. Step ids only - never values.
+ */
+export interface DeployAttemptState {
+  startedAt: string;
+  finishedAt?: string;
+  target: 'production' | 'preview';
+  /** Step ids that finished, in order (see `DeployStepId`). */
+  completedSteps: string[];
+  failedStep?: string;
+  /** Masked, human-readable failure message. */
+  error?: string;
+  succeeded?: boolean;
+}
+
 export interface ProjectState {
   version: 1;
   projectName?: string;
   lastDeployAt?: string;
   lastDeployTarget?: 'production' | 'preview';
+  lastAttempt?: DeployAttemptState;
   github?: GitHubState;
   vercel?: VercelState;
   neon?: NeonState;

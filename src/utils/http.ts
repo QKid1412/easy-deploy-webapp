@@ -161,6 +161,7 @@ export class HttpClient {
         provider: this.provider,
         reason: mask(message),
         fix: httpFixHint(response.status, this.provider),
+        status: response.status,
       });
     }
 
