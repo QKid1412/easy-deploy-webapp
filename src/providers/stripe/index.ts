@@ -74,6 +74,7 @@ class StripeProvider implements Provider {
 
     const environments = await ui.multiselect<StripeEnvironment>({
       message: 'Stripe environment (configure one or both)',
+      advanced: true,
       options: [
         { value: 'test', label: 'Test', hint: 'sk_test_... - safe to experiment with' },
         { value: 'live', label: 'Live', hint: 'sk_live_... - real money' },
@@ -86,6 +87,7 @@ class StripeProvider implements Provider {
     const cliAvailable = await hasCommand('stripe');
     const method = await ui.select<'cli' | 'key'>({
       message: 'Authentication',
+      advanced: true,
       options: [
         {
           value: 'cli',
@@ -449,6 +451,7 @@ class StripeProvider implements Provider {
       logger.warn('A webhook endpoint exists for this URL, but its signing secret is not on this machine.');
       const recreate = await ui.confirm({
         message: 'Recreate the endpoint to obtain a new signing secret?',
+        advanced: true,
         initialValue: true,
         fallback: true,
       });

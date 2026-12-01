@@ -91,6 +91,7 @@ class GitHubProvider implements Provider {
     const cliAvailable = await hasGhCli();
     const method = await ui.select<'cli' | 'token'>({
       message: 'Authentication',
+      advanced: true,
       options: [
         {
           value: 'cli',
@@ -101,6 +102,8 @@ class GitHubProvider implements Provider {
       ],
       initialValue: cliAvailable ? 'cli' : 'token',
       fallback: cliAvailable ? 'cli' : 'token',
+      // The guided wizard has just shown how to create a token - match it.
+      beginnerDefault: 'token',
     });
 
     let token: string;
@@ -169,6 +172,7 @@ class GitHubProvider implements Provider {
 
     const visibility = await ui.select<'private' | 'public'>({
       message: 'Default repository visibility',
+      advanced: true,
       options: [
         { value: 'private', label: 'Private' },
         { value: 'public', label: 'Public' },
@@ -434,7 +438,8 @@ class GitHubProvider implements Provider {
         ? `Commit ${git.dirtyFiles.length} uncommitted file(s)?`
         : 'Create the initial commit?';
 
-      const approved = await ui.confirm({ message: label, initialValue: true, fallback: true });
+      // Committing is a safe, reversible step: beginners are not asked.
+      const approved = await ui.confirm({ message: label, initialValue: true, fallback: true, advanced: true });
 
       if (approved) {
         await gitAddAll(context.projectRoot);

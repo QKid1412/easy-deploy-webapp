@@ -85,6 +85,7 @@ class CloudflareR2Provider implements Provider {
 
     const apiToken = await ui.password({
       message: 'Cloudflare API Token (optional - enables public bucket URLs)',
+      advanced: true,
       envVar: 'CLOUDFLARE_API_TOKEN',
       optional: true,
     });
@@ -92,6 +93,7 @@ class CloudflareR2Provider implements Provider {
 
     const defaultPublicAccess = await ui.select<'private' | 'public'>({
       message: 'Default public access for new buckets',
+      advanced: true,
       options: [
         { value: 'private', label: 'Private', hint: 'served through signed URLs (recommended)' },
         { value: 'public', label: 'Public', hint: 'objects readable by anyone with the URL' },

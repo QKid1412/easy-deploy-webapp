@@ -238,9 +238,11 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     logger.print('');
 
     const approved = await ui.confirmDangerous({
-      message: 'Apply these destructive migrations? Data WILL be lost.',
+      message: 'This will permanently delete data from your production database.',
       detail: 'vibe-deploy never runs a destructive migration without an explicit confirmation.',
       force: options.force,
+      // A destructive migration is irreversible: a yes/no is not enough.
+      phrase: 'DELETE PRODUCTION DATA',
     });
 
     if (!approved) {

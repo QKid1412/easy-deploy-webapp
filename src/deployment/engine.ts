@@ -11,23 +11,46 @@
  * Failures are reported with the provider's own message plus a fix, and the
  * engine records every resource id it creates as it goes, so a retry reuses
  * them rather than creating duplicates.
+ *
+ * Progress is reported through `onProgress` as coarse steps (see
+ * `deploymentSteps()`), which is what the beginner-mode installer view draws.
+ * The step outcome is also persisted as `state.lastAttempt` so a recovery
+ * wizard can explain exactly what already succeeded.
  */
 import { loadConfig, requireConfig } from '../config/load.js';
 import { logger, colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { deploymentLogPath } from '../core/paths.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
+import type { ProviderId } from '../credentials/types.js';
 import { writeText } from '../utils/fs.js';
 import { VibeError, errorMessage } from '../utils/errors.js';
+import { mask } from '../utils/mask.js';
 import { EnvManifest, type EnvVarSpec } from '../environment/manifest.js';
-import { enabledProviders } from '../providers/registry.js';
-import { vercelProvider } from '../providers/vercel/index.js';
+import { backendHost, enabledProviders, webHost } from '../providers/registry.js';
+import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
+import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
-import { validateConsistency } from '../config/schema.js';
+import { validateConsistency, type VibeConfig } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type ProjectState } from './state.js';
 import { verifyDeployment } from './verify.js';
+
+/** Coarse pipeline stages, as reported to `onProgress`. */
+export type DeployStepId =
+  | 'check'
+  | ProviderId
+  | 'environment'
+  | 'migrations'
+  | 'deploy'
+  | 'verify';
+
+export type ProgressEvent =
+  | { type: 'start'; step: DeployStepId }
+  | { type: 'done'; step: DeployStepId; detail?: string }
+  | { type: 'skip'; step: DeployStepId; detail?: string }
+  | { type: 'fail'; step: DeployStepId; error: unknown };
 
 export interface DeployOptions {
   projectRoot: string;
@@ -37,15 +60,36 @@ export interface DeployOptions {
   force: boolean;
   /** Skip the build+deploy steps, only provision and push env vars. */
   provisionOnly?: boolean;
+  /** Receives a coarse event as each pipeline stage starts and ends. */
+  onProgress?: (event: ProgressEvent) => void;
+  /** Replaces the Drizzle migration runner (tests). */
+  migrate?: typeof runMigrations;
+  /** Replaces the post-deploy health check (tests). */
+  verify?: typeof verifyDeployment;
 }
 
 export interface DeployResult {
+  /** The website URL, or the backend URL when there is no website. */
   url?: string;
+  backendUrl?: string;
   target: 'production' | 'preview';
   dryRun: boolean;
   envVarCount: number;
   migrationStatus?: string;
   healthy?: boolean;
+}
+
+/** The stages a deployment of `config` will go through, in order. */
+export function deploymentSteps(
+  config: VibeConfig,
+  options: { provisionOnly?: boolean } = {},
+): DeployStepId[] {
+  const steps: DeployStepId[] = ['check'];
+  for (const provider of enabledProviders(config)) steps.push(provider.id);
+  steps.push('environment');
+  if (config.services.orm === 'drizzle') steps.push('migrations');
+  if (!options.provisionOnly) steps.push('deploy', 'verify');
+  return steps;
 }
 
 /** Creates the mutable context shared by every provider during a deploy. */
@@ -62,6 +106,7 @@ async function createContext(options: DeployOptions): Promise<DeploymentContext>
     assumeYes: options.assumeYes,
     force: options.force,
     deploymentUrl: state.vercel?.productionUrl,
+    backendUrl: state.render?.url,
     environment: new Map<string, string>(),
     async saveState(mutate: (state: ProjectState) => void) {
       mutate(context.state);
@@ -103,6 +148,73 @@ export async function deploy(options: DeployOptions): Promise<DeployResult> {
   }
 }
 
+/**
+ * Tracks the current stage: emits progress events and mirrors them into
+ * `state.lastAttempt` so a failure can be explained - and retried - later.
+ */
+class StepTracker {
+  private current: DeployStepId | null = null;
+  private readonly completed: DeployStepId[] = [];
+
+  constructor(
+    private readonly context: DeploymentContext,
+    private readonly options: DeployOptions,
+  ) {}
+
+  async begin(): Promise<void> {
+    if (this.options.dryRun) return;
+    await this.context.saveState((state) => {
+      state.lastAttempt = {
+        startedAt: new Date().toISOString(),
+        target: this.options.target,
+        completedSteps: [],
+      };
+    });
+  }
+
+  start(step: DeployStepId): void {
+    this.current = step;
+    this.options.onProgress?.({ type: 'start', step });
+  }
+
+  async done(step: DeployStepId, detail?: string, skipped = false): Promise<void> {
+    this.current = null;
+    this.completed.push(step);
+    this.options.onProgress?.(skipped ? { type: 'skip', step, detail } : { type: 'done', step, detail });
+    if (this.options.dryRun) return;
+    await this.context.saveState((state) => {
+      if (state.lastAttempt) state.lastAttempt.completedSteps = [...this.completed];
+    });
+  }
+
+  async fail(error: unknown): Promise<void> {
+    const step = this.current;
+    if (!step) return;
+    this.options.onProgress?.({ type: 'fail', step, error });
+    if (this.options.dryRun) return;
+    await this.context
+      .saveState((state) => {
+        if (!state.lastAttempt) return;
+        state.lastAttempt.failedStep = step;
+        state.lastAttempt.finishedAt = new Date().toISOString();
+        state.lastAttempt.error = mask(errorMessage(error));
+        state.lastAttempt.succeeded = false;
+      })
+      .catch(() => undefined);
+  }
+
+  async succeed(): Promise<void> {
+    if (this.options.dryRun) return;
+    await this.context.saveState((state) => {
+      if (!state.lastAttempt) return;
+      state.lastAttempt.finishedAt = new Date().toISOString();
+      state.lastAttempt.succeeded = true;
+      delete state.lastAttempt.failedStep;
+      delete state.lastAttempt.error;
+    });
+  }
+}
+
 async function runPipeline(options: DeployOptions): Promise<DeployResult> {
   const loaded = await loadConfig(options.projectRoot);
   if (!loaded) {
@@ -115,10 +227,28 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
 
   const { config } = loaded;
   const context = await createContext(options);
+  const tracker = new StepTracker(context, options);
 
+  try {
+    const result = await runStages(options, config, context, tracker);
+    await tracker.succeed();
+    return result;
+  } catch (error) {
+    await tracker.fail(error);
+    throw error;
+  }
+}
+
+async function runStages(
+  options: DeployOptions,
+  config: VibeConfig,
+  context: DeploymentContext,
+  tracker: StepTracker,
+): Promise<DeployResult> {
   ui.banner(`Deploying ${config.projectName}`);
 
   // --- 1. Configuration ----------------------------------------------------
+  tracker.start('check');
   const issues = validateConsistency(config);
   if (issues.length > 0) {
     throw new VibeError('Project configuration is invalid', {
@@ -128,6 +258,17 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
     });
   }
   logger.success('Project configuration validated');
+
+  // Nothing private may reach GitHub: check before the first push, every time.
+  if (config.services.github) {
+    if (options.dryRun) {
+      await privacyGate(options.projectRoot, config).catch((error) => {
+        logger.warn(error instanceof VibeError ? `${error.message}:\n${error.reason ?? ''}` : errorMessage(error));
+      });
+    } else {
+      await privacyGate(options.projectRoot, config);
+    }
+  }
 
   // --- 2. Credentials ------------------------------------------------------
   const providers = enabledProviders(config);
@@ -147,6 +288,13 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
     }
 
     const plan = await buildPlan(context);
+    const stored = new Set(await listProjectSecretKeys(config.projectName).catch(() => []));
+    const unset = config.secrets.filter((secret) => !secret.optional && !stored.has(secret.key));
+    if (unset.length > 0) {
+      plan.warnings.unshift(
+        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: vibe-deploy secrets set <KEY>`,
+      );
+    }
     if (missing.length > 0) {
       plan.warnings.unshift(
         `Run \`vibe-deploy setup\` before deploying: ${missing.map((provider) => provider.title).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not configured.`,
@@ -168,85 +316,99 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
     });
   }
   logger.success('Credentials validated');
+  await tracker.begin();
+  await tracker.done('check');
 
   // --- 3-10. Provision each provider --------------------------------------
   for (const provider of providers) {
     logger.section(provider.title);
+    tracker.start(provider.id);
     try {
       await provider.provision(context);
     } catch (error) {
       throw decorate(error, provider.title);
     }
+    await tracker.done(provider.id);
   }
 
-  // --- 11. Environment manifest -------------------------------------------
+  // --- 11. Environment manifests -------------------------------------------
+  // One manifest per deployed app. The backend is built and pushed first:
+  // creating a Render service needs its environment, and its URL is what the
+  // website's settings may reference ({{backend.url}}).
   logger.section('Environment');
-  const manifest = new EnvManifest();
+  tracker.start('environment');
 
+  const web = webHost(config);
+  const backend = backendHost(config);
+  const contributed: EnvVarSpec[] = [];
   for (const provider of providers) {
-    let specs: EnvVarSpec[] = [];
     try {
-      specs = await provider.configureEnvironment(context);
+      contributed.push(...(await provider.configureEnvironment(context)));
     } catch (error) {
       throw decorate(error, provider.title);
     }
-    manifest.addMany(specs);
   }
 
-  // Non-secret values declared in vibe.config.ts.
-  for (const [key, value] of Object.entries(config.env?.public ?? {})) {
-    manifest.add({
-      key,
-      value,
-      targets: ['production', 'preview', 'development'],
-      sensitive: false,
-      source: 'vibe.config.ts',
-      description: 'Declared in env.public.',
+  const secrets = await projectSecretSpecs(config);
+  const required = config.env?.required ?? [];
+  let pushedTotal = 0;
+  let backendManifest: EnvManifest | null = null;
+
+  // Check the website's settings before pushing anything, so a mistake (e.g. a
+  // secret in a NEXT_PUBLIC_ variable) stops the deploy with nothing changed.
+  // The backend address may not exist yet; a stand-in is enough to validate.
+  if (web) {
+    const preview = buildManifest('web', contributed, secrets, config.env?.public ?? {}, context, {
+      backend: context.backendUrl ?? 'https://backend.pending.invalid',
     });
+    validateManifest(preview, 'website', [], true);
   }
 
-  for (const spec of manifest.entries()) {
-    context.environment.set(spec.key, spec.value);
+  if (backend) {
+    backendManifest = buildManifest('backend', contributed, secrets, config.env?.backend ?? {}, context);
+    validateManifest(backendManifest, 'backend', []);
+    const pushed = await backend.pushEnvironment(context, backendManifest.entries());
+    pushedTotal += backendManifest.size();
+    logger.success(`Backend settings configured (${pushed.pushed} new, ${pushed.unchanged} updated)`);
   }
 
-  // --- 12. Validate before pushing ----------------------------------------
-  const envIssues = manifest.validate(config.env?.required ?? []);
-  const envErrors = envIssues.filter((issue) => issue.level === 'error');
-
-  for (const issue of envIssues.filter((candidate) => candidate.level === 'warning')) {
-    logger.warn(`${issue.key}: ${issue.message}`);
+  let webManifest: EnvManifest | null = null;
+  if (web) {
+    webManifest = buildManifest('web', contributed, secrets, config.env?.public ?? {}, context);
+    validateManifest(webManifest, 'website', []);
+    const pushed = await web.pushEnvironment(context, webManifest.entries());
+    pushedTotal += webManifest.size();
+    logger.success(`Website settings configured (${pushed.pushed} new, ${pushed.unchanged} updated)`);
   }
 
-  if (envErrors.length > 0) {
+  const missingRequired = required.filter((key) => !webManifest?.has(key) && !backendManifest?.has(key));
+  if (missingRequired.length > 0) {
     throw new VibeError('Environment variable validation failed', {
-      reason: envErrors
-        .map((issue) => `${issue.key}: ${issue.message}${issue.fix ? ` (${issue.fix})` : ''}`)
-        .join('\n'),
-      fix: ['Fix the issues above, then re-run: vibe-deploy deploy'],
+      reason: missingRequired.map((key) => `${key}: Required environment variable is missing.`).join('\n'),
+      fix: ['Enable the provider that supplies it, declare it under `secrets`, or add it to env.public / env.backend if it is not a secret.'],
       changesMade: true,
     });
   }
-  logger.success(`${manifest.size()} environment variable(s) validated`);
 
-  // --- 13. Push to Vercel --------------------------------------------------
-  const pushed = await vercelProvider.pushEnvironment(context, manifest.entries());
-  logger.success(
-    `Environment variables configured (${pushed.pushed} new, ${pushed.unchanged} updated)`,
-  );
+  for (const manifest of [webManifest, backendManifest]) {
+    for (const spec of manifest?.entries() ?? []) context.environment.set(spec.key, spec.value);
+  }
+  await tracker.done('environment', `${pushedTotal} settings`);
 
   // --- 14. Migrations ------------------------------------------------------
   let migrationStatus: string | undefined;
 
   if (config.services.orm === 'drizzle') {
     logger.section('Drizzle');
-    const databaseUrl =
-      context.environment.get('DATABASE_URL_UNPOOLED') ?? context.environment.get('DATABASE_URL');
+    tracker.start('migrations');
+    const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
+    const databaseUrl = context.environment.get(names.direct) ?? context.environment.get(names.pooled);
 
     if (!databaseUrl) {
       logger.warn('No DATABASE_URL available - skipping migrations.');
       migrationStatus = 'skipped';
     } else {
-      const result = await runMigrations({
+      const result = await (options.migrate ?? runMigrations)({
         projectRoot: options.projectRoot,
         config,
         databaseUrl,
@@ -276,72 +438,199 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
         logger.skipped(result.message ?? `Migrations ${result.status}`);
       }
     }
+    await tracker.done('migrations', migrationStatus, migrationStatus !== 'applied');
   }
 
   if (options.provisionOnly) {
+    if (context.backendDeployId) {
+      logger.info('Creating the Render service started its first release; it continues on Render.');
+    }
     return {
       target: options.target,
       dryRun: false,
-      envVarCount: manifest.size(),
+      envVarCount: pushedTotal,
       migrationStatus,
-      url: context.deploymentUrl,
+      url: context.deploymentUrl ?? context.backendUrl,
+      backendUrl: context.backendUrl,
     };
   }
 
   // --- 15-16. Build + deploy ----------------------------------------------
-  logger.section('Build');
-  const outcome = await vercelProvider.deploy(context);
+  // The backend goes first so the website never goes live talking to an API
+  // that is not there yet.
+  tracker.start('deploy');
+  let backendUrl: string | undefined;
+  let webUrl: string | undefined;
 
-  logger.section('Vercel');
-  logger.success(
-    `${options.target === 'production' ? 'Production' : 'Preview'} deployment successful`,
-  );
+  if (backend) {
+    logger.section('Backend');
+    const outcome = await backend.deploy(context);
+    backendUrl = outcome.url;
+    context.backendUrl = outcome.url;
+    logger.success(`Backend is live: ${outcome.url}`);
+  }
+
+  if (web) {
+    logger.section('Build');
+    const outcome = await web.deploy(context);
+    webUrl = outcome.url;
+    logger.section('Vercel');
+    logger.success(`${options.target === 'production' ? 'Production' : 'Preview'} deployment successful`);
+    await context.saveState((state) => {
+      state.vercel = {
+        ...state.vercel,
+        productionUrl: options.target === 'production' ? outcome.url : state.vercel?.productionUrl,
+        latestDeploymentId: outcome.deploymentId,
+      };
+    });
+  }
 
   await context.saveState((state) => {
     state.lastDeployAt = new Date().toISOString();
     state.lastDeployTarget = options.target;
-    state.vercel = {
-      ...state.vercel,
-      productionUrl: options.target === 'production' ? outcome.url : state.vercel?.productionUrl,
-      latestDeploymentId: outcome.deploymentId,
-    };
   });
+  const mainUrl = (webUrl ?? backendUrl) as string;
+  await tracker.done('deploy', mainUrl);
 
   // --- 17. Verify ----------------------------------------------------------
+  tracker.start('verify');
   for (const provider of providers) {
     if (provider.postDeploy) {
-      context.deploymentUrl = outcome.url;
+      context.deploymentUrl = webUrl ?? context.deploymentUrl;
       await provider.postDeploy(context).catch((error) => {
         logger.warn(`${provider.title} post-deploy step failed: ${errorMessage(error)}`);
       });
     }
   }
 
-  const health = await verifyDeployment(outcome.url, config.healthCheckPath);
-  if (health.reachable) {
-    logger.success(`Deployment verified (${health.status} in ${health.durationMs}ms)`);
-  } else {
-    logger.warn(`Could not verify the deployment: ${health.message}`);
+  const check = options.verify ?? verifyDeployment;
+  let healthy = true;
+  if (backendUrl) {
+    const health = await check(backendUrl, config.backend?.render.healthCheckPath ?? '/');
+    healthy &&= health.reachable;
+    if (health.reachable) logger.success(`Backend verified (${health.status} in ${health.durationMs}ms)`);
+    else logger.warn(`Could not verify the backend: ${health.message}`);
   }
+  if (webUrl) {
+    const health = await check(webUrl, config.healthCheckPath);
+    healthy &&= health.reachable;
+    if (health.reachable) logger.success(`Deployment verified (${health.status} in ${health.durationMs}ms)`);
+    else logger.warn(`Could not verify the deployment: ${health.message}`);
+  }
+  await tracker.done('verify', healthy ? 'responding' : 'unverified', !healthy);
 
-  // --- 18. Print the URL ---------------------------------------------------
+  // --- 18. Print the URLs --------------------------------------------------
   logger.print('');
   logger.rule();
   logger.print('');
-  logger.print(
-    `${colors.green('\u{1F680}')} ${colors.bold(options.target === 'production' ? 'Production:' : 'Preview:')}`,
-  );
-  logger.print(colors.cyan(outcome.url));
+  if (webUrl) {
+    logger.print(`${colors.green('\u{1F680}')} ${colors.bold(options.target === 'production' ? 'Production:' : 'Preview:')}`);
+    logger.print(colors.cyan(webUrl));
+  }
+  if (backendUrl) {
+    logger.print(`${colors.green('\u{1F9E9}')} ${colors.bold('Backend:')}`);
+    logger.print(colors.cyan(backendUrl));
+  }
   logger.print('');
 
   return {
-    url: outcome.url,
+    url: mainUrl,
+    backendUrl,
     target: options.target,
     dryRun: false,
-    envVarCount: manifest.size(),
+    envVarCount: pushedTotal,
     migrationStatus,
-    healthy: health.reachable,
+    healthy,
   };
+}
+
+/** Values for the declared project secrets, read from the OS keychain. */
+async function projectSecretSpecs(config: VibeConfig): Promise<EnvVarSpec[]> {
+  if (config.secrets.length === 0) return [];
+  const stored = await getProjectSecrets(config.projectName);
+  const missing = config.secrets.filter((secret) => !secret.optional && !stored[secret.key]);
+  if (missing.length > 0) {
+    throw new VibeError('Some secrets for this project are not set on this computer', {
+      reason: missing.map((secret) => `${secret.key}${secret.description ? ` - ${secret.description}` : ''}`).join('\n'),
+      fix: missing.map((secret) => `Run: vibe-deploy secrets set ${secret.key}`),
+      changesMade: true,
+    });
+  }
+  return config.secrets
+    .filter((secret) => stored[secret.key])
+    .map((secret) => ({
+      key: secret.key,
+      value: stored[secret.key],
+      app: secret.app,
+      targets: ['production', 'preview', 'development'],
+      sensitive: true,
+      source: 'secrets',
+      description: secret.description ?? 'Project secret (vibe-deploy secrets).',
+    }));
+}
+
+/** Fills {{web.url}} / {{backend.url}} placeholders; unknown ones were rejected by the config check. */
+export function fillPlaceholders(value: string, urls: { web?: string; backend?: string }, key: string): string {
+  return value.replace(/\{\{\s*(web\.url|backend\.url)\s*\}\}/g, (_match, name: string) => {
+    const url = name === 'web.url' ? urls.web : urls.backend;
+    if (!url) {
+      throw new VibeError(`${key} uses {{${name}}}, which is not known yet`, {
+        reason:
+          name === 'backend.url'
+            ? 'The backend service has not been created, so its address does not exist yet. A backend setting cannot refer to its own address on the very first deploy.'
+            : 'The website project has no address yet.',
+        fix: ['Re-run: vibe-deploy deploy  (the address is known after the first run)'],
+        changesMade: true,
+      });
+    }
+    return url.replace(/\/+$/, '');
+  });
+}
+
+/** The manifest for one deployed app: provider values routed to it, its secrets, and its plain settings. */
+function buildManifest(
+  app: 'web' | 'backend',
+  contributed: EnvVarSpec[],
+  secrets: EnvVarSpec[],
+  plain: Record<string, string>,
+  context: DeploymentContext,
+  urls: { web?: string; backend?: string } = {},
+): EnvManifest {
+  const manifest = new EnvManifest();
+  const routed = (spec: EnvVarSpec) => {
+    const target = spec.app ?? 'web';
+    return target === 'both' || target === app;
+  };
+  manifest.addMany(contributed.filter(routed));
+  manifest.addMany(secrets.filter(routed));
+  for (const [key, value] of Object.entries(plain)) {
+    manifest.add({
+      key,
+      value: fillPlaceholders(value, { web: urls.web ?? context.deploymentUrl, backend: urls.backend ?? context.backendUrl }, key),
+      targets: ['production', 'preview', 'development'],
+      sensitive: false,
+      source: 'vibe.config.ts',
+      description: app === 'web' ? 'Declared in env.public.' : 'Declared in env.backend.',
+    });
+  }
+  return manifest;
+}
+
+/** Stops the deploy on manifest errors (e.g. a secret in a NEXT_PUBLIC_ variable). */
+function validateManifest(manifest: EnvManifest, label: string, required: string[], quiet = false): void {
+  const issues = manifest.validate(required);
+  for (const issue of issues.filter((candidate) => !quiet && candidate.level === 'warning')) {
+    logger.warn(`${issue.key}: ${issue.message}`);
+  }
+  const errors = issues.filter((issue) => issue.level === 'error');
+  if (errors.length > 0) {
+    throw new VibeError('Environment variable validation failed', {
+      reason: errors.map((issue) => `${issue.key} (${label}): ${issue.message}${issue.fix ? ` (${issue.fix})` : ''}`).join('\n'),
+      fix: ['Fix the issues above, then re-run: vibe-deploy deploy'],
+      changesMade: true,
+    });
+  }
+  if (!quiet) logger.success(`${manifest.size()} ${label} setting(s) validated`);
 }
 
 /** Attaches the failing provider's name to an error without losing its fix. */

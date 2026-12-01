@@ -68,6 +68,7 @@ class VercelProvider implements Provider {
     const cliAvailable = await hasCommand('vercel');
     const method = await ui.select<'cli' | 'token'>({
       message: 'How would you like to authenticate?',
+      advanced: true,
       options: [
         {
           value: 'cli',
@@ -145,6 +146,7 @@ class VercelProvider implements Provider {
       if (teams.length > 0) {
         const choice = await ui.select<string>({
           message: 'Vercel Team',
+          advanced: true,
           options: [
             { value: '', label: 'Personal Account', hint: user.username },
             ...teams.map((team) => ({ value: team.id, label: team.name, hint: team.slug })),

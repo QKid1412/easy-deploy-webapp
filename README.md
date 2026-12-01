@@ -1,7 +1,223 @@
-# vibe-deploy
+# Vibe Deploy
 
-A local-first deployment toolkit. Configure your service accounts **once** on
-your machine, then ship any project with one command.
+Deploy your Vibe Coded app without learning DevOps.
+
+You code.
+
+Vibe Deploy handles:
+
+```text
+✓ Hosting
+✓ Database
+✓ Payments
+✓ File storage
+✓ Email
+✓ Environment variables
+✓ Database migrations
+✓ Deployment
+```
+
+---
+
+## The 30-second version
+
+**What is this?**
+A program you run in your project folder. It looks at your code, works out
+what your app needs (a database? payments? file uploads?), sets all of it up
+for you, and puts your app online.
+
+**Do I need to understand DevOps?**
+No. You never type an API key into a file, never copy a database password,
+never set up a webhook, and never edit hosting settings. Vibe Deploy explains
+each step in plain English as it goes.
+
+**What accounts do I need?**
+Only the ones your app uses - and Vibe Deploy opens each signup page for you.
+All of them have a free plan.
+
+| Service | What it does for your app | Needed when |
+| --- | --- | --- |
+| Vercel | Puts your website online | Your app has a website |
+| Render | Runs a server: an API, or a whole app in Docker | Your app has a backend |
+| GitHub | Keeps a safe copy of your code | Recommended (needed for Render) |
+| Neon | Stores your data (a database) | Your app saves data |
+| Stripe | Takes payments | Your app sells something |
+| Cloudflare R2 | Stores uploaded files | Your app accepts uploads |
+| Resend | Sends email | Your app sends email |
+
+**How do I install it?**
+You need [Node.js](https://nodejs.org) 20.9 or newer. Then open a terminal in
+the Vibe Deploy folder (the one containing this README - not your app) and run:
+
+```bash
+npm install
+npm run build
+npm link
+```
+
+**How do I deploy my first app?**
+Go to your app's folder and run:
+
+```bash
+vibe-deploy
+```
+
+That's it. Pick **🚀 Deploy this app** and follow along.
+
+> New to all of this? [docs/FIRST_DEPLOYMENT.md](docs/FIRST_DEPLOYMENT.md)
+> walks through your first deployment step by step, with pictures of every
+> screen. If something goes wrong,
+> [docs/TROUBLESHOOTING_FOR_HUMANS.md](docs/TROUBLESHOOTING_FOR_HUMANS.md) is
+> organised by what you're seeing, not by error code.
+
+---
+
+## What it looks like
+
+```text
+╭──────────────────────────────────────────────╮
+│                                              │
+│              🚀 Vibe Deploy                  │
+│                                              │
+│      Deploy your app without the DevOps      │
+│                                              │
+╰──────────────────────────────────────────────╯
+
+What do you want to do?
+
+❯ 🚀 Deploy this app
+  🔧 Set up my accounts
+  🔍 Check my project
+  ⚙️  Configure this project
+  📊 Show deployment status
+  🔐 Manage credentials
+  ✨ I'm just here to code
+  ❓ Help
+```
+
+Choose **Deploy this app** and Vibe Deploy reads your code:
+
+```text
+🔎 Looking at your project...
+
+Detected
+
+✓ Next.js detected
+✓ TypeScript detected
+✓ Drizzle detected
+✓ Stripe detected
+✓ File upload detected
+
+Recommended
+
+✓ Vercel - best home for Next.js apps
+✓ GitHub - keeps your code safe and triggers deployments
+✓ Neon PostgreSQL - your app stores data
+✓ Stripe - your app takes payments
+✓ Cloudflare R2 - your app handles file uploads
+
+Email was not detected.
+
+I'll set this up for you.
+
+❯ 🚀 Continue
+  ⚙️  Customize
+  ❓ Why these services?
+```
+
+If an account isn't connected yet, it doesn't stop - it helps:
+
+```text
+Your app uses Stripe, but Stripe isn't connected yet.
+
+No problem.
+
+❯ 🔧 Connect Stripe
+  Skip Stripe and turn off payments
+  ← Back
+```
+
+Then a final check, and an installer-style progress screen:
+
+```text
+🚀 Deploying my-app
+
+[████████████████░░░░] 78%
+
+✓ Connected GitHub
+✓ Created Vercel project
+✓ Created Neon database
+✓ Connected Stripe
+✓ Created R2 bucket
+✓ Environment configured
+✓ Database updated safely
+→ Building application...
+○ Checking your website
+```
+
+And finally:
+
+```text
+╭──────────────────────────────────────────────╮
+│              🎉 You're Live!                 │
+╰──────────────────────────────────────────────╯
+
+Your application:
+
+https://my-app.vercel.app
+
+❯ 🌐 Open my website
+  📊 Open Vercel
+  💳 Open Stripe
+  Done
+```
+
+If a deploy stops halfway, Vibe Deploy tells you what worked, what didn't,
+and offers to fix it and retry. Retrying never creates anything twice.
+
+---
+
+## Is it safe?
+
+- **Your keys stay on your computer**, in its secure password store
+  (Keychain on Mac, Credential Manager on Windows). They are never written
+  into your project, so they can't be uploaded by accident, and they are
+  never shown on screen.
+- **Nothing private is pushed.** Before anything goes to GitHub, Vibe Deploy
+  checks every file and your whole history for `.env` files, keys and
+  passwords - including the exact keys you gave it - and stops if it finds one.
+- **Your data is protected.** If a database update would delete anything,
+  Vibe Deploy stops and asks you to type `DELETE PRODUCTION DATA` - a stray
+  Enter can never delete data.
+- **Deploying twice is harmless.** Everything that already exists is reused.
+
+---
+
+## Commands (you don't need these - the menu does it all)
+
+| Command | What it does |
+| --- | --- |
+| `vibe-deploy` | **Start here.** A menu that does everything below |
+| `vibe-deploy setup` | Connect your accounts (once per computer) |
+| `vibe-deploy explain` | What does my app need? Changes nothing |
+| `vibe-deploy deploy` | Put this app online |
+| `vibe-deploy status` | Is my app live? When did it last deploy? |
+| `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
+| `vibe-deploy secrets` | Keys your app needs that no service provides (an AI key, an auth key) |
+| `vibe-deploy privacy` | Check that nothing private would be pushed |
+| `vibe-deploy help <topic>` | Plain-English answers: `help stripe`, `help "api key"` |
+| `vibe-deploy mode advanced` | Show technical details (keys' names, IDs, raw logs) |
+| `vibe-deploy mode beginner` | Back to plain English (the default) |
+
+---
+
+## For experienced developers
+
+Everything above is a guided layer over a complete, scriptable toolkit.
+Switch to **Advanced Mode** (`vibe-deploy mode advanced`, or `--advanced` on
+any command) to see resource IDs, environment variable names, detection
+evidence and raw provider logs. The classic commands behave exactly as
+before and are what CI should use.
 
 ```text
 ONE-TIME SETUP                EVERY FUTURE PROJECT
@@ -20,15 +236,15 @@ Connect Resend                      ↓
 It is a CLI that runs on your computer and talks to official provider APIs.
 There is no hosted control plane, no account to create, and no telemetry.
 
----
-
-## The stack
+### The stack
 
 ```text
 GitHub
    │
-   ▼
-Vercel
+   ├──────────────┐
+   ▼              ▼
+Vercel  ◄─────  Render (API / Docker app)
+   │       URLs wired both ways
    │
    ├── Neon PostgreSQL
    │      └── Drizzle ORM
@@ -41,228 +257,67 @@ Vercel
 ```
 
 Every provider is optional, per project. A static site with no database is a
-valid `vibe-deploy` project; so is the full stack.
+valid `vibe-deploy` project; so is the full stack, a website plus a separate
+API, or a single Docker app on Render with no website host at all.
 
----
-
-## Install
-
-```bash
-npm install
-npm run build
-npm link
-```
-
-`npm link` puts `vibe-deploy` on your PATH. To install from a published
-registry instead: `npm install -g vibe-deploy`.
-
-Requires Node.js 20.9 or newer, and `git`. The `vercel`, `gh` and `stripe`
-CLIs are optional - `vibe-deploy doctor` tells you what each one adds.
-
----
-
-## First time
-
-```bash
-vibe-deploy setup
-```
-
-An interactive flow walks you through each provider: choose an authentication
-method, paste or fetch a credential, and the CLI validates it against the live
-API before storing it in your OS keychain.
-
-```text
-╭────────────────────────────────────────────╮
-│             Vibe Deploy Setup              │
-│                                            │
-│    Configure your deployment providers     │
-╰────────────────────────────────────────────╯
-
-  Credential storage: macOS Keychain
-  Location:           login keychain (service: vibe-deploy)
-
-◉ GitHub
-◉ Vercel
-◉ Neon
-◉ Stripe
-◉ Cloudflare R2
-◉ Resend
-```
-
-You only do this once per machine. See [docs/SETUP.md](docs/SETUP.md) for
-what each provider asks for and where to get it.
-
----
-
-## Every new project
-
-```bash
-cd my-project
-vibe-deploy init
-vibe-deploy deploy
-```
-
-`init` inspects the project and proposes a configuration:
-
-```text
-Detected Project
-────────────────────────
-✓ Next.js
-✓ TypeScript
-✓ Drizzle ORM
-✓ PostgreSQL
-✓ Stripe SDK
-✓ File upload
-✗ Resend
-
-Suggested configuration:
-
-  Vercel
-  Neon
-  Drizzle
-  Stripe
-  Cloudflare R2
-
-Apply this configuration?
-> Yes
-  Edit
-  Cancel
-```
-
-It writes `vibe.config.ts` - a description of which services the project uses,
-with no secrets in it, safe to commit.
-
-`deploy` then runs the whole pipeline:
-
-```text
-╭────────────────────────────────────────────╮
-│             Deploying my-project           │
-╰────────────────────────────────────────────╯
-
-✓ Project configuration validated
-✓ Credentials validated
-
-GitHub
-✓ Repository connected
-
-Vercel
-✓ Project connected
-
-Neon
-✓ Database ready
-✓ DATABASE_URL configured
-
-Stripe
-✓ Stripe configured
-✓ Stripe webhook already configured
-→ Reusing existing webhook
-
-Cloudflare R2
-✓ Bucket ready
-✓ Storage credentials configured
-
-Resend
-✓ Email configured
-
-Environment
-✓ 12 environment variable(s) validated
-✓ Environment variables configured (0 new, 12 updated)
-
-Drizzle
-✓ Migration completed
-
-Build
-✓ Build successful
-
-Vercel
-✓ Production deployment successful
-✓ Deployment verified (200 in 412ms)
-
-────────────────────────────────────────────
-
-🚀 Production:
-https://my-project.vercel.app
-```
-
----
-
-## Commands
+### All commands
 
 | Command | What it does |
 | --- | --- |
-| `vibe-deploy setup` | Configure provider credentials on this machine (run once) |
+| `vibe-deploy setup` | Guided account wizard (interactive) |
+| `vibe-deploy setup --only stripe,resend` | Configure a subset, provider by provider |
+| `vibe-deploy setup --classic` | The compact, non-wizard setup flow |
 | `vibe-deploy init` | Configure the current project; writes `vibe.config.ts` |
-| `vibe-deploy deploy` | Provision, push env vars, migrate, build, deploy |
+| `vibe-deploy deploy` | Guided in Beginner Mode; the raw pipeline in Advanced Mode, `--yes` or CI |
 | `vibe-deploy deploy --dry-run` | Print the full plan; change nothing |
-| `vibe-deploy deploy --production` | Deploy to production (the default) |
-| `vibe-deploy deploy --preview` | Deploy a preview instead |
+| `vibe-deploy deploy --preview` | Deploy a preview instead of production |
+| `vibe-deploy deploy --provision-only` | Set everything up, skip the build |
+| `vibe-deploy explain` | Requirement analysis from code, env names and routes |
 | `vibe-deploy status` | Local state, remote state, production health |
 | `vibe-deploy doctor` | Diagnose the toolchain and every credential |
 | `vibe-deploy services` | What is supported, configured, and in use |
-| `vibe-deploy env` | List environment variables (values masked) |
-| `vibe-deploy credentials` | Which providers are configured, and where secrets live |
+| `vibe-deploy env [list\|pull\|example\|push]` | Inspect or materialise environment variables (values masked) |
+| `vibe-deploy secrets [list\|set\|remove] [KEY]` | Project keys no provider supplies, kept in the OS keychain |
+| `vibe-deploy privacy` | Scan files and git history for anything private (also runs before every push) |
+| `vibe-deploy credentials show` | Which providers are configured, and where secrets live |
 | `vibe-deploy credentials test` | Validate every stored credential against its API |
-| `vibe-deploy logout` | Remove stored credentials |
+| `vibe-deploy logout` | Remove stored credentials (asks you to type `REMOVE`) |
+| `vibe-deploy mode [beginner\|advanced]` | Choose how much detail to show |
 
-Global flags: `--yes` (non-interactive), `--json`, `--quiet`, `--debug`,
-`--cwd <path>`.
+Global flags: `--yes` (non-interactive), `--advanced`, `--beginner`, `--json`,
+`--quiet`, `--debug`, `--cwd <path>`. `VIBE_DEPLOY_MODE=advanced` sets the
+mode from the environment.
 
-Extra subcommands:
+A non-interactive run (`--yes`, piped stdin, or `CI=true`) never shows menus
+and keeps the precise *what / why / fix* error format.
 
-```bash
-vibe-deploy env pull        # write .env.local for local development
-vibe-deploy env example     # write a committable .env.example
-vibe-deploy env push        # push env vars to Vercel without deploying
-vibe-deploy deploy --provision-only   # set everything up, skip the build
-```
-
----
-
-## Check your configuration
-
-```bash
-vibe-deploy doctor
-vibe-deploy status
-```
-
-## Preview a deployment
-
-```bash
-vibe-deploy deploy --dry-run
-```
-
-A dry run works even before `setup`: it prints the full plan and tells you
-which credentials are still missing.
-
----
-
-## What gets written where
+### What gets written where
 
 | Location | Contains | Committed? |
 | --- | --- | --- |
 | OS keychain | All credentials | Never leaves your machine |
-| `~/.vibe-deploy/config.json` | Non-secret preferences | No |
+| `~/.vibe-deploy/config.json` | Non-secret preferences (incl. Beginner/Advanced) | No |
 | `~/.vibe-deploy/credentials.index.json` | Which providers are configured | No |
-| `./vibe.config.ts` | Which services this project uses | **Yes** - no secrets |
-| `./.vibe-deploy/state.json` | Resource ids, for idempotent re-runs | No (gitignored) |
-| Vercel | The real environment variables | n/a |
+| `./vibe.config.ts` | Which services this project uses, secret *names* | **Yes** - no secrets |
+| `./.vibe-deploy/state.json` | Resource ids and the last deploy attempt, for idempotent re-runs | No (gitignored) |
+| `./.vibe-deploy/last-deploy.log` | The masked log of the last deploy | No (gitignored) |
+| Vercel / Render | The real environment variables | n/a |
 
 `vibe.config.ts` is validated against a schema that actively rejects
 secret-shaped values, so a bad paste is caught before it can be committed.
 
----
-
-## Safety properties
+### Safety properties
 
 **Idempotent.** Deploy as often as you like. Resources are found by
 deterministic name and by recorded id, so a second run reuses the Vercel
 project, the Neon database, the R2 bucket, the Stripe products and the Stripe
-webhook rather than creating duplicates.
+webhook rather than creating duplicates. A failed deploy records which step
+failed; the retry reuses everything that finished.
 
 **No destructive migrations without consent.** Generated SQL is analysed
 before it runs. Anything that drops a table or column, truncates, or deletes
-without a `WHERE` stops the deploy and asks. There is no config flag that
-disables this.
+without a `WHERE` stops the deploy and requires typing a confirmation phrase.
+There is no config flag that disables this.
 
 **Secrets never reach the browser.** The environment manifest is validated
 before it is pushed: a variable marked sensitive with a `NEXT_PUBLIC_` (or
@@ -270,19 +325,67 @@ before it is pushed: a variable marked sensitive with a `NEXT_PUBLIC_` (or
 
 **Nothing is printed.** All output passes through a masker that redacts known
 secret values and credential-shaped strings - including inside error messages
-from providers.
+from providers, in both Beginner and Advanced Mode.
 
----
+### A website plus an API
 
-## Documentation
+```ts
+export default {
+  projectName: "my-app",
+  services: { github: true, database: "neon" },
+  github: { repository: "me/my-app", visibility: "private" },
+  deployment: { provider: "vercel", rootDirectory: "web", framework: "nextjs" },
+  backend: {
+    provider: "render",
+    render: {
+      rootDirectory: "api",
+      runtime: "python",
+      buildCommand: "pip install -r requirements.txt",
+      startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+      preDeployCommand: "alembic upgrade head",
+      healthCheckPath: "/api/v1/health"
+    }
+  },
+  database: { neon: { app: "backend", variables: { pooled: "DATABASE_URL", direct: "DATABASE_URL_DIRECT" } } },
+  secrets: [{ key: "OPENAI_API_KEY", app: "backend" }],
+  env: {
+    public: { NEXT_PUBLIC_API_BASE_URL: "{{backend.url}}/api/v1" },
+    backend: { CORS_ORIGINS: "{{web.url}}" }
+  }
+};
+```
 
+### A single Docker app
+
+```ts
+export default {
+  projectName: "my-site",
+  services: { github: true },
+  deployment: { provider: "none" },
+  backend: {
+    provider: "render",
+    render: {
+      runtime: "docker",
+      dockerCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+      healthCheckPath: "/api/v1/health",
+      disk: { mountPath: "/app/data", sizeGB: 1 }
+    }
+  },
+  secrets: [{ key: "ADMIN_API_KEY", app: "backend" }]
+};
+```
+
+### Documentation
+
+- [docs/FIRST_DEPLOYMENT.md](docs/FIRST_DEPLOYMENT.md) - your first deployment, step by step
+- [docs/TROUBLESHOOTING_FOR_HUMANS.md](docs/TROUBLESHOOTING_FOR_HUMANS.md) - "my app won't deploy" and friends
 - [docs/SETUP.md](docs/SETUP.md) - what each provider needs and where to get it
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - how the toolkit is put together
 - [docs/PROVIDERS.md](docs/PROVIDERS.md) - per-provider behaviour, and how to add one
 - [docs/SECURITY.md](docs/SECURITY.md) - credential storage and the threat model
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) - specific errors and their fixes
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) - specific error messages and their fixes
 
-## Example
+### Example
 
 [`examples/demo-saas`](examples/demo-saas) is a working Next.js application
 using every supported service.
@@ -290,11 +393,11 @@ using every supported service.
 ```bash
 cd examples/demo-saas
 npm install
-vibe-deploy deploy --dry-run
-vibe-deploy deploy
+vibe-deploy            # guided
+vibe-deploy deploy --dry-run   # or: see the plan without changing anything
 ```
 
-## Development
+### Development
 
 ```bash
 npm run build        # compile to dist/
@@ -304,6 +407,9 @@ npm run typecheck    # type-check without emitting
 
 Tests never touch a real keychain or a real API: the credential store is
 swapped for an in-memory backend and providers are exercised with mocks.
+`tests/journeys.test.ts` drives the real wizards and deployment engine end to
+end - first-time user, existing user, missing provider, a deploy that fails
+halfway and is retried - with scripted answers and fake providers.
 
 ## License
 

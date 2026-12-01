@@ -28,6 +28,8 @@ export interface EnvVarSpec {
   description?: string;
   /** Render as a connection string when previewing. */
   connectionString?: boolean;
+  /** Which deployed app receives it. Defaults to the website. */
+  app?: 'web' | 'backend' | 'both';
 }
 
 export interface EnvIssue {

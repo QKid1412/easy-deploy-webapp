@@ -82,6 +82,7 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<number
   const approved = await ui.confirmDangerous({
     message: `Remove credentials for ${present.length} provider(s)?`,
     force: options.force,
+    phrase: 'REMOVE',
   });
 
   if (!approved) {

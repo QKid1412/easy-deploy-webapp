@@ -13,7 +13,18 @@ export const ORM_PROVIDERS = ['drizzle', 'none'] as const;
 export const PAYMENT_PROVIDERS = ['stripe', 'none'] as const;
 export const STORAGE_PROVIDERS = ['r2', 'none'] as const;
 export const EMAIL_PROVIDERS = ['resend', 'none'] as const;
-export const DEPLOYMENT_PROVIDERS = ['vercel'] as const;
+/** Web hosting. 'none' = the app has no separate website (e.g. one backend container). */
+export const DEPLOYMENT_PROVIDERS = ['vercel', 'none'] as const;
+export const BACKEND_PROVIDERS = ['render'] as const;
+export const RENDER_RUNTIMES = ['python', 'node', 'docker'] as const;
+export const RENDER_REGIONS = ['oregon', 'ohio', 'virginia', 'frankfurt', 'singapore'] as const;
+
+/** Which deployed app receives a value: the website, the backend service, or both. */
+export const APP_TARGETS = ['web', 'backend', 'both'] as const;
+export type AppTarget = (typeof APP_TARGETS)[number];
+
+/** Environment variable names: upper-case letters, digits and underscores. */
+const ENV_KEY = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Use UPPER_SNAKE_CASE names, e.g. CLERK_SECRET_KEY');
 
 /** Keys that must never appear in a committed config file. */
 const SECRET_KEY_PATTERN =
@@ -57,6 +68,66 @@ export const stripeProductSchema = z.object({
   prices: z.array(stripePriceSchema).default([]),
 });
 
+/**
+ * A secret the project needs that no integrated provider can supply (an auth
+ * provider's secret key, an AI API key, an admin password...). Only the NAME
+ * lives here; the value is entered once with `vibe-deploy secrets set` and kept
+ * in the OS keychain, per project.
+ */
+export const projectSecretSchema = z.object({
+  key: ENV_KEY,
+  /** Where the value is injected. */
+  app: z.enum(APP_TARGETS).default('web'),
+  /** Shown when asking for the value. */
+  description: z.string().optional(),
+  /** Where to get the value, shown when asking for it. */
+  url: z.string().url().optional(),
+  /** Optional secrets may be left unset; required ones block the deploy. */
+  optional: z.boolean().default(false),
+});
+
+export const renderServiceSchema = z
+  .object({
+    /** Render service name; defaults to "<projectName>-api" (or the project name with no website). */
+    serviceName: z.string().min(1).max(100).optional(),
+    /** Subdirectory of the repository holding the backend, e.g. "api". Empty = repo root. */
+    rootDirectory: z.string().default(''),
+    runtime: z.enum(RENDER_RUNTIMES),
+    /** Native runtimes (python/node). */
+    buildCommand: z.string().optional(),
+    startCommand: z.string().optional(),
+    /** Docker runtime. Paths are relative to rootDirectory. */
+    dockerfilePath: z.string().optional(),
+    dockerContext: z.string().optional(),
+    /** Overrides the image's CMD, e.g. to listen on Render's $PORT. */
+    dockerCommand: z.string().optional(),
+    /** Runs before each release, e.g. database migrations. */
+    preDeployCommand: z.string().optional(),
+    healthCheckPath: z.string().startsWith('/').default('/'),
+    plan: z.string().default('starter'),
+    region: z.enum(RENDER_REGIONS).default('oregon'),
+    numInstances: z.number().int().min(1).default(1),
+    /** Persistent disk (paid plans). Data outside it is lost on every deploy. */
+    disk: z
+      .object({
+        name: z.string().min(1).default('data'),
+        mountPath: z.string().startsWith('/'),
+        sizeGB: z.number().int().min(1).default(1),
+      })
+      .optional(),
+    /** Let Render also deploy on every push. Off by default: vibe-deploy deploys explicitly. */
+    autoDeploy: z.boolean().default(false),
+  })
+  .superRefine((value, ctx) => {
+    if (value.runtime !== 'docker' && (!value.buildCommand || !value.startCommand)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `buildCommand and startCommand are required for the "${value.runtime}" runtime`,
+        path: [value.buildCommand ? 'startCommand' : 'buildCommand'],
+      });
+    }
+  });
+
 export const vibeConfigSchema = z.object({
   /** Schema version, so future releases can migrate old files. */
   version: z.literal(1).default(1),
@@ -99,6 +170,20 @@ export const vibeConfigSchema = z.object({
       email: 'none',
     }),
 
+  /**
+   * A backend service hosted separately from the website (an API, a worker
+   * with a database, a whole app in one container). Hosted on Render.
+   */
+  backend: z
+    .object({
+      provider: z.enum(BACKEND_PROVIDERS).default('render'),
+      render: renderServiceSchema,
+    })
+    .optional(),
+
+  /** Secrets entered once per machine and kept in the OS keychain (names only here). */
+  secrets: z.array(projectSecretSchema).default([]),
+
   github: z
     .object({
       /** 'owner/repo'. Left empty, the repo is derived from projectName. */
@@ -123,8 +208,24 @@ export const vibeConfigSchema = z.object({
           databaseName: z.string().default('neondb'),
           /** Use the pooled (PgBouncer) connection string. */
           pooled: z.boolean().default(true),
+          /** Which app connects to the database. A separate API usually does; the website then needs no URL. */
+          app: z.enum(APP_TARGETS).default('web'),
+          /** Variable names the app reads. */
+          variables: z
+            .object({
+              pooled: ENV_KEY.default('DATABASE_URL'),
+              direct: ENV_KEY.default('DATABASE_URL_UNPOOLED'),
+            })
+            .default({ pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' }),
         })
-        .default({ region: 'aws-us-east-2', branch: 'main', databaseName: 'neondb', pooled: true }),
+        .default({
+          region: 'aws-us-east-2',
+          branch: 'main',
+          databaseName: 'neondb',
+          pooled: true,
+          app: 'web',
+          variables: { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' },
+        }),
     })
     .optional(),
 
@@ -204,12 +305,25 @@ export const vibeConfigSchema = z.object({
 
   env: z
     .object({
-      /** Non-secret values pushed to every environment, e.g. feature flags. */
+      /**
+       * Non-secret values for the website, e.g. feature flags. May reference
+       * {{web.url}} and {{backend.url}}, filled in during the deploy.
+       */
       public: publicEnvSchema.default({}),
+      /** Non-secret values for the backend service. Same rules and placeholders. */
+      backend: publicEnvSchema.default({}),
       /** Extra variables the project needs that vibe-deploy cannot derive. */
       required: z.array(z.string()).default([]),
     })
     .optional(),
+
+  /** The privacy check that runs before every push. */
+  privacy: z
+    .object({
+      /** Repo-relative globs to skip, for harmless look-alikes such as fake keys in tests. */
+      allow: z.array(z.string()).default([]),
+    })
+    .default({ allow: [] }),
 
   /** Health check path probed after deployment. */
   healthCheckPath: z.string().default('/api/health'),
@@ -260,6 +374,71 @@ export function parseConfig(value: unknown): ConfigParseResult {
 /** Cross-field rules that the shape-level schema cannot express. */
 export function validateConsistency(config: VibeConfig): ConfigValidationIssue[] {
   const issues: ConfigValidationIssue[] = [];
+
+  if (config.deployment.provider === 'none' && !config.backend) {
+    issues.push({
+      path: 'deployment.provider',
+      message: 'Nothing to deploy: there is no website host and no backend. Set deployment.provider to "vercel" or add a backend block.',
+    });
+  }
+
+  if (config.backend && !config.services.github) {
+    issues.push({
+      path: 'services.github',
+      message: 'The backend is built from your GitHub repository, so GitHub must be enabled.',
+    });
+  }
+
+  if (config.deployment.provider === 'none') {
+    const wantsWeb = (target: AppTarget) => target === 'web' || target === 'both';
+    for (const secret of config.secrets) {
+      if (secret.app === 'web') {
+        issues.push({ path: `secrets.${secret.key}`, message: 'This secret targets the website, but there is no website host.' });
+      }
+    }
+    if (config.services.database === 'neon' && wantsWeb(config.database?.neon.app ?? 'web') && config.database?.neon.app !== 'both') {
+      issues.push({ path: 'database.neon.app', message: 'There is no website host; set database.neon.app to "backend".' });
+    }
+    if (Object.keys(config.env?.public ?? {}).length > 0) {
+      issues.push({ path: 'env.public', message: 'There is no website host; put these values in env.backend.' });
+    }
+  }
+
+  if (!config.backend) {
+    for (const secret of config.secrets) {
+      if (secret.app === 'backend') {
+        issues.push({ path: `secrets.${secret.key}`, message: 'This secret targets the backend, but no backend is configured.' });
+      }
+    }
+    if (config.database?.neon.app === 'backend') {
+      issues.push({ path: 'database.neon.app', message: 'database.neon.app is "backend" but no backend is configured.' });
+    }
+    if (Object.keys(config.env?.backend ?? {}).length > 0) {
+      issues.push({ path: 'env.backend', message: 'env.backend is set but no backend is configured.' });
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const secret of config.secrets) {
+    if (seen.has(secret.key)) issues.push({ path: `secrets.${secret.key}`, message: 'Declared twice.' });
+    seen.add(secret.key);
+  }
+
+  for (const [where, record] of [['env.public', config.env?.public ?? {}], ['env.backend', config.env?.backend ?? {}]] as const) {
+    for (const [key, value] of Object.entries(record)) {
+      for (const match of value.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g)) {
+        if (match[1] !== 'web.url' && match[1] !== 'backend.url') {
+          issues.push({ path: `${where}.${key}`, message: `Unknown placeholder {{${match[1]}}}. Use {{web.url}} or {{backend.url}}.` });
+        }
+        if (match[1] === 'web.url' && config.deployment.provider === 'none') {
+          issues.push({ path: `${where}.${key}`, message: '{{web.url}} is used but there is no website host.' });
+        }
+        if (match[1] === 'backend.url' && !config.backend) {
+          issues.push({ path: `${where}.${key}`, message: '{{backend.url}} is used but no backend is configured.' });
+        }
+      }
+    }
+  }
 
   if (config.services.orm === 'drizzle' && config.services.database === 'none') {
     issues.push({

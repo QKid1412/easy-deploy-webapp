@@ -2,8 +2,8 @@
  * Shared test helpers.
  *
  * Tests must never touch the developer's real credentials or the real OS
- * keychain: `useIsolatedStore()` redirects VIBE_DEPLOY_HOME to a temp folder
- * and swaps in the in-memory backend.
+ * keychain: tests/setup.ts points VIBE_DEPLOY_HOME at a temp folder for every
+ * test file, and `useIsolatedStore()` swaps in the in-memory backend.
  */
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

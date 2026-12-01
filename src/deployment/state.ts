@@ -71,10 +71,37 @@ export interface ResendState {
   domainVerified?: boolean;
 }
 
+export interface RenderState {
+  serviceId?: string;
+  serviceName?: string;
+  ownerId?: string;
+  /** Public URL, e.g. https://my-app-api.onrender.com */
+  url?: string;
+  latestDeployId?: string;
+  createdByVibeDeploy?: boolean;
+}
+
 export interface MigrationState {
   /** Hash of the last successfully applied migration folder. */
   lastAppliedHash?: string;
   lastAppliedAt?: string;
+}
+
+/**
+ * What happened during the most recent deploy attempt. Drives the recovery
+ * wizard ("the database was created, but the Vercel deployment failed") and
+ * lets a retry say what it is reusing. Step ids only - never values.
+ */
+export interface DeployAttemptState {
+  startedAt: string;
+  finishedAt?: string;
+  target: 'production' | 'preview';
+  /** Step ids that finished, in order (see `DeployStepId`). */
+  completedSteps: string[];
+  failedStep?: string;
+  /** Masked, human-readable failure message. */
+  error?: string;
+  succeeded?: boolean;
 }
 
 export interface ProjectState {
@@ -82,12 +109,14 @@ export interface ProjectState {
   projectName?: string;
   lastDeployAt?: string;
   lastDeployTarget?: 'production' | 'preview';
+  lastAttempt?: DeployAttemptState;
   github?: GitHubState;
   vercel?: VercelState;
   neon?: NeonState;
   stripe?: StripeState;
   r2?: R2State;
   resend?: ResendState;
+  render?: RenderState;
   migrations?: MigrationState;
 }
 

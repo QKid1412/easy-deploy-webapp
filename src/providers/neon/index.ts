@@ -62,6 +62,7 @@ class NeonProvider implements Provider {
     const cliAvailable = await hasCommand('neonctl');
     const method = await ui.select<'apiKey' | 'cli'>({
       message: 'Authentication method',
+      advanced: true,
       options: [
         { value: 'apiKey', label: 'Neon API Key', hint: 'recommended' },
         {
@@ -120,6 +121,7 @@ class NeonProvider implements Provider {
       if (organizations.length > 0) {
         const choice = await ui.select<string>({
           message: 'Organization',
+          advanced: true,
           options: [
             { value: '', label: 'Personal' },
             ...organizations.map((organization) => ({
@@ -142,6 +144,7 @@ class NeonProvider implements Provider {
 
     const defaultRegion = await ui.select<string>({
       message: 'Default region',
+      advanced: true,
       options: NEON_REGIONS.map((region) => ({ value: region.id, label: region.label, hint: region.id })),
       initialValue: 'aws-us-east-2',
       fallback: 'aws-us-east-2',
@@ -267,8 +270,23 @@ class NeonProvider implements Provider {
     // Resolve the branch / database / role we should connect to.
     const branches = await client.listBranches(project.id);
     const wantedBranch = settings?.branch ?? 'main';
+    const named = branches.find((candidate) => candidate.name === wantedBranch);
+    if (!named && wantedBranch !== 'main') {
+      // Never guess: falling back to another branch could point production at
+      // development data.
+      throw new VibeError(`Neon branch "${wantedBranch}" does not exist`, {
+        provider: 'neon',
+        reason: `Project ${project.name} has: ${branches.map((candidate) => candidate.name).join(', ') || 'no branches'}.`,
+        fix: [
+          `Create the "${wantedBranch}" branch in the Neon console (Branches -> New branch), choosing which data it starts from.`,
+          'Or set database.neon.branch in vibe.config.ts to an existing branch.',
+          'Then re-run: vibe-deploy deploy',
+        ],
+        changesMade: true,
+      });
+    }
     const branch =
-      branches.find((candidate) => candidate.name === wantedBranch) ??
+      named ??
       branches.find((candidate) => candidate.default || candidate.primary) ??
       branches[0];
 
@@ -334,9 +352,14 @@ class NeonProvider implements Provider {
 
     logger.success(`DATABASE_URL configured (${previewConnectionString(uri)})`);
 
+    // The app that connects (website and/or backend) and the names it reads.
+    const app = settings?.app ?? 'web';
+    const names = settings?.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
+
     const specs: EnvVarSpec[] = [
       {
-        key: 'DATABASE_URL',
+        key: names.pooled,
+        app,
         value: uri,
         targets: ['production', 'preview', 'development'],
         sensitive: true,
@@ -358,7 +381,8 @@ class NeonProvider implements Provider {
       });
 
       specs.push({
-        key: 'DATABASE_URL_UNPOOLED',
+        key: names.direct,
+        app,
         value: direct,
         targets: ['production', 'preview', 'development'],
         sensitive: true,

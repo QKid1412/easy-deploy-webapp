@@ -115,7 +115,7 @@ describe('registry', () => {
   it('registers every supported provider', () => {
     const ids = allProviders().map((provider) => provider.id);
 
-    expect(ids).toEqual(['github', 'vercel', 'neon', 'stripe', 'cloudflare-r2', 'resend']);
+    expect(ids).toEqual(['github', 'vercel', 'render', 'neon', 'stripe', 'cloudflare-r2', 'resend']);
   });
 
   it('orders providers so dependencies come first', () => {
@@ -125,6 +125,8 @@ describe('registry', () => {
     expect(ids.indexOf('github')).toBeLessThan(ids.indexOf('vercel'));
     // Vercel before Stripe (the deployment URL is the webhook target).
     expect(ids.indexOf('vercel')).toBeLessThan(ids.indexOf('stripe'));
+    // GitHub before Render (Render builds from the repository).
+    expect(ids.indexOf('github')).toBeLessThan(ids.indexOf('render'));
   });
 
   it('looks providers up by id', () => {

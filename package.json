@@ -1,7 +1,7 @@
 {
   "name": "vibe-deploy",
   "version": "1.0.0",
-  "description": "Local-first, one-command deployment toolkit for Vibe Coding projects (Vercel + Neon + Drizzle + Stripe + R2 + Resend + GitHub).",
+  "description": "Deploy your Vibe Coded app without learning DevOps. Guided, local-first deployment (Vercel + Neon + Drizzle + Stripe + R2 + Resend + GitHub).",
   "type": "module",
   "license": "MIT",
   "engines": {

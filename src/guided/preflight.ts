@@ -1,0 +1,449 @@
+/**
+ * The Final Check before a deploy.
+ *
+ *   🔎 Final Check
+ *
+ *   Project    ✓ Next.js   ✓ Git repository
+ *   Services   ✓ Vercel    ✓ Neon ...
+ *   Database   ✓ Connection available   ✓ Migration safe
+ *   Security   ✓ Secrets not committed  ✓ Production variables configured
+ *   Build      ✓ Build script found
+ *
+ * Every check is read-only. Problems carry a `fix` the flow can offer
+ * ("✓ Fix automatically") instead of just stopping.
+ */
+import { join } from 'node:path';
+import { colors } from '../core/logger.js';
+import * as ui from '../core/ui.js';
+import { isAdvanced } from '../core/mode.js';
+import type { VibeConfig } from '../config/schema.js';
+import { GITIGNORE_ENTRIES, ensureGitignore } from '../config/generate.js';
+import { listConfiguredProviders } from '../credentials/manager.js';
+import type { ProviderId } from '../credentials/types.js';
+import { readState } from '../deployment/state.js';
+import type { ProjectAnalysis } from '../detection/requirements.js';
+import { analyzeSqlFiles } from '../migrations/safety.js';
+import { detectDrizzle, hashMigrations, readMigrationFiles } from '../migrations/drizzle.js';
+import { enabledProviders, getProvider } from '../providers/registry.js';
+import { PROVIDER_GUIDES } from '../guide/catalog.js';
+import { hasCommand, run, runCapture } from '../utils/exec.js';
+import { readText } from '../utils/fs.js';
+import { readGitState } from '../utils/git.js';
+import { blank, say } from './shared.js';
+
+export type CheckStatus = 'ok' | 'warn' | 'fail';
+
+export type FixKind =
+  | { kind: 'connect'; provider: ProviderId }
+  | { kind: 'untrack-env'; files: string[] }
+  | { kind: 'gitignore' }
+  | { kind: 'enable-github' }
+  | { kind: 'enable-service'; provider: ProviderId };
+
+export interface PreflightCheck {
+  group: 'Project' | 'Services' | 'Database' | 'Security' | 'Build';
+  label: string;
+  status: CheckStatus;
+  /** Plain-English explanation, shown under a warning/failure. */
+  detail?: string;
+  /** Extra detail only shown in Advanced Mode. */
+  technical?: string;
+  fix?: FixKind;
+  fixLabel?: string;
+}
+
+export interface PreflightReport {
+  checks: PreflightCheck[];
+  blockers: PreflightCheck[];
+  warnings: PreflightCheck[];
+  ready: boolean;
+}
+
+export interface PreflightOptions {
+  /** Call each provider's validate() (network). Default true. */
+  live?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Secret scanning
+// ---------------------------------------------------------------------------
+
+const SECRET_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
+  { name: 'Stripe secret key', pattern: /\b[sr]k_live_[0-9A-Za-z]{10,}/ },
+  { name: 'Stripe test key', pattern: /\b[sr]k_test_[0-9A-Za-z]{20,}/ },
+  { name: 'Stripe webhook secret', pattern: /\bwhsec_[0-9A-Za-z]{20,}/ },
+  { name: 'Resend API key', pattern: /\bre_[0-9A-Za-z]{20,}/ },
+  { name: 'GitHub token', pattern: /\b(gh[pousr]_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{30,})/ },
+  { name: 'AWS/R2 access key', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: 'database password', pattern: /postgres(?:ql)?:\/\/[^\s:@/'"]+:[^\s@/'"]{8,}@(?!localhost|127\.0\.0\.1|host|db\b)[^\s/'"]+/ },
+];
+
+const ENV_FILE = /(^|\/)\.env(\.[\w.-]+)?$/;
+const SAFE_ENV_FILE = /\.(example|sample|template|defaults?)$/;
+const TEXT_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|json|env|ya?ml|toml|md|txt|py|sh|html|vue|svelte|astro)$|(^|\/)\.env/;
+
+export interface SecretFinding {
+  file: string;
+  kind: string;
+}
+
+/** Tracked .env files that hold real values (not .env.example). */
+export async function trackedEnvFiles(projectRoot: string): Promise<string[]> {
+  const listing = await runCapture('git', ['ls-files'], { cwd: projectRoot });
+  if (!listing) return [];
+  return listing
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((file) => ENV_FILE.test(file) && !SAFE_ENV_FILE.test(file));
+}
+
+/**
+ * Scans tracked files for things that look like live credentials. Reports
+ * file names and the KIND of secret only - never the value.
+ */
+export async function findCommittedSecrets(projectRoot: string, limit = 2000): Promise<SecretFinding[]> {
+  const listing = await runCapture('git', ['ls-files'], { cwd: projectRoot });
+  if (!listing) return [];
+
+  const findings: SecretFinding[] = [];
+  const files = listing
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((file) => file && TEXT_FILE.test(file) && !file.includes('node_modules/') && !/package-lock\.json$/.test(file))
+    .slice(0, limit);
+
+  for (const file of files) {
+    const text = await readText(join(projectRoot, file));
+    if (!text || text.length > 256_000) continue;
+    for (const { name, pattern } of SECRET_PATTERNS) {
+      if (pattern.test(text)) {
+        findings.push({ file, kind: name });
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------
+
+async function projectChecks(
+  projectRoot: string,
+  config: VibeConfig,
+  analysis: ProjectAnalysis,
+): Promise<PreflightCheck[]> {
+  const checks: PreflightCheck[] = [];
+  checks.push(
+    analysis.frameworkLabel
+      ? { group: 'Project', label: analysis.frameworkLabel, status: 'ok' }
+      : {
+          group: 'Project',
+          label: 'Framework',
+          status: 'warn',
+          detail: "I couldn't tell which framework this is - Vercel will try to work it out.",
+        },
+  );
+
+  const git = await readGitState(projectRoot);
+  if (git.isRepository && git.hasCommits) {
+    checks.push({ group: 'Project', label: 'Git repository', status: 'ok', technical: git.branch ?? undefined });
+  } else if (config.services.github) {
+    checks.push({
+      group: 'Project',
+      label: 'Git repository',
+      status: 'warn',
+      detail: 'Not set up yet - it will be created during the deploy.',
+    });
+  }
+
+  if (!config.services.github && !(await hasCommand('vercel'))) {
+    checks.push({
+      group: 'Project',
+      label: 'A way to upload your code',
+      status: 'fail',
+      detail: 'Without GitHub, Vercel needs its helper program to receive your code.',
+      technical: 'Neither GitHub nor the `vercel` CLI is available as a build source.',
+      fix: { kind: 'enable-github' },
+      fixLabel: '✓ Use GitHub (Recommended)',
+    });
+  }
+  return checks;
+}
+
+/**
+ * The code uses something the project has switched off - e.g. it reads a
+ * database address but no database is set up. Offered as "Fix automatically".
+ */
+function unmetNeeds(config: VibeConfig, analysis: ProjectAnalysis): PreflightCheck[] {
+  const rules: Array<{ need: 'database' | 'payments' | 'storage' | 'email'; off: boolean; provider: ProviderId; beginner: string }> = [
+    {
+      need: 'database',
+      off: config.services.database === 'none',
+      provider: 'neon',
+      beginner: 'Your app needs a database address, but no database is set up. I can create one with Neon.',
+    },
+    {
+      need: 'payments',
+      off: config.services.payments === 'none',
+      provider: 'stripe',
+      beginner: "Your app takes payments, but payments are turned off, so checkout won't work online.",
+    },
+    {
+      need: 'storage',
+      off: config.services.storage === 'none',
+      provider: 'cloudflare-r2',
+      beginner: "Your app accepts uploads, but file storage is turned off, so uploads won't be saved online.",
+    },
+    {
+      need: 'email',
+      off: config.services.email === 'none',
+      provider: 'resend',
+      beginner: "Your app sends email, but email is turned off, so no emails will be sent online.",
+    },
+  ];
+
+  return rules
+    .filter((rule) => rule.off && analysis.needs[rule.need].detected)
+    .map((rule) => ({
+      group: 'Services' as const,
+      label: `${PROVIDER_GUIDES[rule.provider].name} is off`,
+      status: 'warn' as const,
+      detail: rule.beginner,
+      technical: `detected: ${analysis.needs[rule.need].evidence.slice(0, 2).join('; ')}`,
+      fix: { kind: 'enable-service' as const, provider: rule.provider },
+      fixLabel: `✓ Fix automatically (set up ${PROVIDER_GUIDES[rule.provider].name})`,
+    }));
+}
+
+async function serviceChecks(config: VibeConfig, live: boolean): Promise<PreflightCheck[]> {
+  const checks: PreflightCheck[] = [];
+  const configured = new Set(await listConfiguredProviders());
+
+  const validate = async (id: ProviderId) => {
+    try {
+      return await getProvider(id).validate();
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), checks: [], warnings: [] };
+    }
+  };
+
+  const providers = enabledProviders(config);
+  const results = new Map<ProviderId, Awaited<ReturnType<typeof validate>>>();
+  if (live) {
+    await ui.withSpinner('Checking your connections', async () => {
+      await Promise.all(
+        providers
+          .filter((provider) => configured.has(provider.id))
+          .map(async (provider) => results.set(provider.id, await validate(provider.id))),
+      );
+    });
+  }
+
+  for (const provider of providers) {
+    const guide = PROVIDER_GUIDES[provider.id];
+    if (!configured.has(provider.id)) {
+      checks.push({
+        group: 'Services',
+        label: guide.name,
+        status: 'fail',
+        detail: `${guide.name} isn't connected yet.`,
+        fix: { kind: 'connect', provider: provider.id },
+        fixLabel: `🔧 Connect ${guide.name}`,
+      });
+      continue;
+    }
+    const result = results.get(provider.id);
+    if (result && !result.ok) {
+      checks.push({
+        group: 'Services',
+        label: guide.name,
+        status: 'fail',
+        detail: `I couldn't connect to ${guide.name} - the login may have expired.`,
+        technical: result.error,
+        fix: { kind: 'connect', provider: provider.id },
+        fixLabel: `🔧 Reconnect ${guide.name}`,
+      });
+      continue;
+    }
+    checks.push({ group: 'Services', label: guide.name, status: 'ok', technical: result && 'account' in result ? result.account : undefined });
+  }
+  return checks;
+}
+
+async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<PreflightCheck[]> {
+  if (config.services.database !== 'neon') return [];
+  const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok', detail: undefined }];
+
+  if (config.services.orm !== 'drizzle') return checks;
+
+  const drizzle = await detectDrizzle(projectRoot, config);
+  if (!drizzle.configPath || !drizzle.hasDrizzleKit) {
+    checks.push({
+      group: 'Database',
+      label: 'Database updates',
+      status: 'warn',
+      detail: "Your database won't be updated automatically (Drizzle isn't fully set up in this project).",
+      technical: !drizzle.configPath ? 'No drizzle.config.ts found.' : 'drizzle-kit is not a dependency.',
+    });
+    return checks;
+  }
+
+  const files = drizzle.migrationsDir ? await readMigrationFiles(projectRoot, drizzle.migrationsDir) : [];
+  const analysis = analyzeSqlFiles(files);
+  const state = await readState(projectRoot);
+  const alreadyApplied = files.length > 0 && state.migrations?.lastAppliedHash === hashMigrations([...files]);
+
+  if (analysis.destructive.length > 0 && !alreadyApplied) {
+    checks.push({
+      group: 'Database',
+      label: 'Migration safe',
+      status: 'warn',
+      detail: `An update would delete data (${analysis.destructive.length} change${analysis.destructive.length === 1 ? '' : 's'}). I'll stop and ask you before running it.`,
+      technical: analysis.destructive.map((finding) => `${finding.file ?? ''}: ${finding.statement}`).join('\n'),
+    });
+  } else {
+    checks.push({
+      group: 'Database',
+      label: 'Migration safe',
+      status: 'ok',
+      technical: alreadyApplied ? 'Already applied' : `${analysis.statementCount} statement(s), none destructive`,
+    });
+  }
+  return checks;
+}
+
+async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
+  const checks: PreflightCheck[] = [];
+
+  const gitignore = (await readText(join(projectRoot, '.gitignore'))) ?? '';
+  const missingIgnores = GITIGNORE_ENTRIES.filter((entry) => entry.startsWith('.env') && !gitignore.includes(entry));
+
+  const envFiles = await trackedEnvFiles(projectRoot);
+  const secrets = (await findCommittedSecrets(projectRoot)).filter((finding) => !envFiles.includes(finding.file));
+
+  if (envFiles.length > 0) {
+    checks.push({
+      group: 'Security',
+      label: 'Secrets not committed',
+      status: 'fail',
+      detail: `Your secret settings file (${envFiles.join(', ')}) would be uploaded with your code.`,
+      fix: { kind: 'untrack-env', files: envFiles },
+      fixLabel: '✓ Fix automatically (keeps the file on your computer)',
+    });
+  } else if (secrets.length > 0) {
+    checks.push({
+      group: 'Security',
+      label: 'Secrets not committed',
+      status: 'warn',
+      detail: `Something that looks like a secret key is written in your code: ${secrets
+        .slice(0, 3)
+        .map((finding) => `${finding.file} (${finding.kind})`)
+        .join(', ')}. Ask your AI assistant to move it out of the code - Vibe Deploy provides these automatically.`,
+    });
+  } else if (missingIgnores.length > 0) {
+    checks.push({
+      group: 'Security',
+      label: 'Secrets not committed',
+      status: 'warn',
+      detail: 'Secret files are not protected from being uploaded yet.',
+      technical: `.gitignore is missing: ${missingIgnores.join(', ')}`,
+      fix: { kind: 'gitignore' },
+      fixLabel: '✓ Fix automatically',
+    });
+  } else {
+    checks.push({ group: 'Security', label: 'Secrets not committed', status: 'ok' });
+  }
+
+  if (analysis.unmanagedEnvVars.length > 0) {
+    checks.push({
+      group: 'Security',
+      label: 'Production variables configured',
+      status: 'warn',
+      detail: `Your app also uses ${analysis.unmanagedEnvVars.length} setting${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} I can't create (${analysis.unmanagedEnvVars.slice(0, 4).join(', ')}${analysis.unmanagedEnvVars.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} won't work until ${analysis.unmanagedEnvVars.length === 1 ? "it's" : "they're"} added in Vercel → Settings → Environment Variables.`,
+    });
+  } else {
+    checks.push({ group: 'Security', label: 'Production variables configured', status: 'ok' });
+  }
+  return checks;
+}
+
+function buildChecks(analysis: ProjectAnalysis): PreflightCheck[] {
+  const scripts = analysis.detection.packageJson?.scripts ?? {};
+  if (scripts.build) {
+    return [{ group: 'Build', label: 'Build script found', status: 'ok', technical: scripts.build }];
+  }
+  if (!analysis.detection.packageJson) {
+    return [{ group: 'Build', label: 'Static site (no build needed)', status: 'ok' }];
+  }
+  return [
+    {
+      group: 'Build',
+      label: 'Build script',
+      status: 'warn',
+      detail: 'package.json has no "build" script - Vercel will use its default for your framework.',
+    },
+  ];
+}
+
+/** Runs every check. Read-only apart from the network calls in validate(). */
+export async function runPreflight(
+  projectRoot: string,
+  config: VibeConfig,
+  analysis: ProjectAnalysis,
+  options: PreflightOptions = {},
+): Promise<PreflightReport> {
+  const checks = [
+    ...(await projectChecks(projectRoot, config, analysis)),
+    ...(await serviceChecks(config, options.live ?? true)),
+    ...unmetNeeds(config, analysis),
+    ...(await databaseChecks(projectRoot, config)),
+    ...(await securityChecks(projectRoot, analysis)),
+    ...buildChecks(analysis),
+  ];
+  const blockers = checks.filter((check) => check.status === 'fail');
+  const warnings = checks.filter((check) => check.status === 'warn');
+  return { checks, blockers, warnings, ready: blockers.length === 0 };
+}
+
+export function renderPreflight(report: PreflightReport): void {
+  blank();
+  say(colors.bold('🔎 Final Check'));
+
+  const groups: PreflightCheck['group'][] = ['Project', 'Services', 'Database', 'Security', 'Build'];
+  for (const group of groups) {
+    const items = report.checks.filter((check) => check.group === group);
+    if (items.length === 0) continue;
+    blank();
+    say(colors.bold(group));
+    for (const check of items) {
+      const mark = check.status === 'ok' ? colors.green('✓') : check.status === 'warn' ? colors.yellow('⚠') : colors.red('✗');
+      const tech = isAdvanced() && check.technical ? colors.dim(`  (${check.technical.split('\n')[0]})`) : '';
+      say(`${mark} ${check.label}${tech}`);
+      if (check.detail && check.status !== 'ok') say(colors.dim(`    ${check.detail}`));
+    }
+  }
+
+  blank();
+  if (report.ready && report.warnings.length === 0) say('Everything looks ready.');
+  else if (report.ready) say('Ready to go - the notes above are worth a look, but nothing blocks the deploy.');
+  else say(`${report.blockers.length} thing${report.blockers.length === 1 ? '' : 's'} need${report.blockers.length === 1 ? 's' : ''} fixing first.`);
+}
+
+/** Applies a non-interactive fix. Connect fixes are handled by the caller. */
+export async function applyFix(projectRoot: string, fix: FixKind): Promise<boolean> {
+  switch (fix.kind) {
+    case 'gitignore':
+      await ensureGitignore(projectRoot);
+      return true;
+    case 'untrack-env': {
+      await ensureGitignore(projectRoot);
+      // --cached removes the file from Git only; it stays on disk.
+      const result = await run('git', ['rm', '--cached', '--quiet', '--', ...fix.files], { cwd: projectRoot });
+      return result.ok;
+    }
+    default:
+      return false;
+  }
+}

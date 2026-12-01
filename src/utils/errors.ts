@@ -19,6 +19,8 @@ export interface VibeErrorOptions {
   changesMade?: boolean;
   /** Underlying error, kept for --debug output only. */
   cause?: unknown;
+  /** HTTP status code when the failure came from a provider API. */
+  status?: number;
 }
 
 export class VibeError extends Error {
@@ -27,6 +29,7 @@ export class VibeError extends Error {
   readonly docs?: string;
   readonly provider?: string;
   readonly changesMade: boolean;
+  readonly status?: number;
 
   constructor(message: string, options: VibeErrorOptions = {}) {
     super(message, { cause: options.cause });
@@ -37,6 +40,7 @@ export class VibeError extends Error {
     this.docs = options.docs;
     this.provider = options.provider;
     this.changesMade = options.changesMade ?? false;
+    this.status = options.status;
   }
 }
 

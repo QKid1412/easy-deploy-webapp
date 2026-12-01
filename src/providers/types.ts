@@ -79,6 +79,10 @@ export interface DeploymentContext {
    * R2 public URLs) can reference it before the build runs.
    */
   deploymentUrl?: string;
+  /** Public URL of the backend service (Render), once known. */
+  backendUrl?: string;
+  /** A backend deploy already started during this run (creating a Render service starts one). */
+  backendDeployId?: string;
   /** Environment variables gathered so far. */
   environment: Map<string, string>;
   /** Persists a change to .vibe-deploy/state.json immediately. */

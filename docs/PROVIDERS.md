@@ -85,6 +85,89 @@ deployment: {
 
 ---
 
+## Render (backend services)
+
+**API:** `api.render.com/v1`
+**Auth:** API key (workspace chosen at setup)
+**Enabled by:** a `backend` block in `vibe.config.ts`
+
+Hosts the part of an app that must keep running on a server: an API next to a
+Vercel website, a WebSocket server, or a whole app packaged with Docker. Render
+builds from the GitHub repository, so GitHub must be enabled, and Render's
+GitHub app must be allowed to read the repository (connect it once in Render ->
+Account Settings -> Git Providers).
+
+Lifecycle, shaped by one Render behaviour - creating a service starts its first
+deploy immediately:
+
+| Step | What happens |
+| --- | --- |
+| `provision()` | Adopts the service by recorded id, then by name. Never creates. Resolves its URL. |
+| `pushEnvironment()` | Service missing: creates it **with** its full environment, so the first deploy is the real one. Otherwise updates each variable individually; variables set by hand in the dashboard are left alone. |
+| `deploy()` | Waits for that first deploy, or starts one, until `live`. `build_failed` / `pre_deploy_failed` (e.g. migrations) / `update_failed` stop the run with a link to the logs. |
+
+The backend is deployed **before** the website, so the site never goes live
+pointing at an API that is not there yet. Both are health-checked.
+
+**Config:**
+
+```ts
+backend: {
+  render: {
+    serviceName: "my-app-api",      // default "<projectName>-api" ("<projectName>" with no website)
+    rootDirectory: "api",           // "" = repository root
+    runtime: "python",              // "python" | "node" | "docker"
+    buildCommand: "pip install -r requirements.txt",   // native runtimes
+    startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+    // dockerfilePath, dockerContext, dockerCommand   // docker runtime
+    preDeployCommand: "alembic upgrade head",          // runs before each release
+    healthCheckPath: "/api/v1/health",
+    plan: "starter",                // free plans sleep and have no disk
+    region: "oregon",               // oregon | ohio | virginia | frankfurt | singapore
+    numInstances: 1,
+    disk: { name: "data", mountPath: "/app/data", sizeGB: 1 },   // optional, paid plans
+    autoDeploy: false               // vibe-deploy deploys explicitly
+  }
+}
+```
+
+A disk on the `free` plan is refused before anything is created.
+
+**Environment variables:** none of its own. It receives everything routed to
+the backend (see "Project secrets and per-app settings").
+
+---
+
+## Project secrets and per-app settings
+
+Some values come from no integrated provider: an auth provider's secret key,
+an AI key, an admin password. `vibe.config.ts` lists their **names** and where
+they go; the values are entered once per machine and kept in the OS keychain.
+
+```ts
+secrets: [
+  { key: "CLERK_SECRET_KEY", app: "both", url: "https://dashboard.clerk.com" },
+  { key: "OPENAI_API_KEY", app: "backend", optional: true }
+],
+env: {
+  // Plain settings. {{web.url}} and {{backend.url}} are filled in during the deploy.
+  public:  { NEXT_PUBLIC_API_BASE_URL: "{{backend.url}}/api/v1" },
+  backend: { CORS_ORIGINS: "{{web.url}}" }
+}
+```
+
+```bash
+vibe-deploy secrets                     # which are set on this computer
+vibe-deploy secrets set CLERK_SECRET_KEY   # hidden input (or the KEY env var in CI)
+vibe-deploy secrets remove OPENAI_API_KEY
+```
+
+A missing required secret stops the deploy before anything changes; the guided
+deploy asks for it instead. A secret whose name has a browser-visible prefix
+(`NEXT_PUBLIC_`, `VITE_` ...) is refused, as for every other secret.
+
+---
+
 ## Neon PostgreSQL
 
 **API:** `console.neon.tech/api/v2`
@@ -120,10 +203,16 @@ database: {
     region: "aws-us-east-2",
     branch: "main",
     databaseName: "neondb",
-    pooled: true
+    pooled: true,
+    app: "web",                    // "web" | "backend" | "both": who connects
+    variables: { pooled: "DATABASE_URL", direct: "DATABASE_URL_UNPOOLED" }
   }
 }
 ```
+
+With a separate API, set `app: "backend"` and the names that API reads. A
+branch other than `main` must exist: vibe-deploy never falls back to another
+branch, which could point production at development data.
 
 ---
 

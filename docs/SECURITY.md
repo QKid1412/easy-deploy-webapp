@@ -63,6 +63,32 @@ set a passphrase.
 
 ---
 
+## Project secrets
+
+Values no provider supplies (`vibe-deploy secrets set KEY`) are stored in the
+same OS keychain, one entry per project (`project:<name>`). The project file
+holds names only, and every value read is registered with the masker.
+
+## The privacy gate
+
+Every deploy that pushes to GitHub first checks what the push would publish
+(`vibe-deploy privacy` runs the same check on its own):
+
+- files about to be committed (tracked, plus untracked files that are not
+  ignored) and every line ever added in history, on all branches;
+- private files (`.env`, `.env.*` except examples, keys, `.vibe-deploy/`);
+- credential shapes: private keys, database URLs with a real password
+  (placeholders like `USER:PASSWORD` are recognised), Stripe, OpenAI,
+  Anthropic, GitHub, AWS, Google, Slack, Render, Resend, Hugging Face;
+- the exact values of this project's stored secrets, which catches keys with
+  no recognisable shape.
+
+Findings block the push and name file, line and kind - never the value.
+Harmless look-alikes (fake keys in tests) go in `privacy.allow`. A finding in
+an earlier commit cannot be fixed by deleting the file: rotate the key and
+rewrite history first. For a public repository it also warns when commits carry
+personal email addresses.
+
 ## Masking
 
 Every line of output passes through a masker. Two layers:
