@@ -276,6 +276,7 @@ describe('modes', () => {
   it('defaults to beginner, honours env, flags, and the saved preference', async () => {
     const home = await makeTempDir('vibe-mode-');
     dirs.push(home);
+    const previousHome = process.env.VIBE_DEPLOY_HOME;
     process.env.VIBE_DEPLOY_HOME = home;
     try {
       expect(await loadMode()).toBe('beginner');
@@ -291,7 +292,7 @@ describe('modes', () => {
       expect(await loadMode()).toBe('advanced');
       expect(getMode()).toBe('advanced');
     } finally {
-      delete process.env.VIBE_DEPLOY_HOME;
+      process.env.VIBE_DEPLOY_HOME = previousHome;
     }
   });
 });

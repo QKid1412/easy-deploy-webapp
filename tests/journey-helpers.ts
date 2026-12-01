@@ -284,6 +284,7 @@ export async function startJourney(options: JourneyOptions = {}): Promise<Journe
   const project = await makeTempDir('vibe-journey-app-');
   created.push(home, project);
 
+  const previousHome = process.env.VIBE_DEPLOY_HOME;
   process.env.VIBE_DEPLOY_HOME = home;
   useIsolatedStore();
   resetMode();
@@ -368,7 +369,7 @@ export async function startJourney(options: JourneyOptions = {}): Promise<Journe
       useProviders(null);
       resetMode();
       restoreStore();
-      delete process.env.VIBE_DEPLOY_HOME;
+      process.env.VIBE_DEPLOY_HOME = previousHome;
       await Promise.all(created.splice(0).map(removeDir));
     },
   };

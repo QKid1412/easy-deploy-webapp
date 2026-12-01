@@ -332,7 +332,7 @@ from providers, in both Beginner and Advanced Mode.
 ```ts
 export default {
   projectName: "my-app",
-  services: { github: true, neon: true },
+  services: { github: true, database: "neon" },
   github: { repository: "me/my-app", visibility: "private" },
   deployment: { provider: "vercel", rootDirectory: "web", framework: "nextjs" },
   backend: {
