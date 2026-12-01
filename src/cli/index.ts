@@ -29,6 +29,8 @@ import { servicesCommand } from './commands/services.js';
 import { envCommand, type EnvAction } from './commands/env.js';
 import { credentialsCommand } from './commands/credentials.js';
 import { logoutCommand } from './commands/logout.js';
+import { secretsCommand, type SecretsAction } from './commands/secrets.js';
+import { privacyCommand } from './commands/privacy.js';
 import { runHome } from '../guided/home.js';
 import { runAccountSetup } from '../guided/accounts.js';
 import { runCredentialsMenu } from '../guided/credentials-menu.js';
@@ -284,6 +286,34 @@ program
       json: isJson(command),
       yes: isYes(command),
     });
+  });
+
+// ---------------------------------------------------------------------------
+// secrets / privacy
+// ---------------------------------------------------------------------------
+
+program
+  .command('secrets')
+  .description("Values your app needs that no provider supplies (kept in this computer's keychain)")
+  .argument('[action]', 'list | set | remove', 'list')
+  .argument('[key]', 'Variable name, e.g. CLERK_SECRET_KEY')
+  .action(async (action: string, key: string | undefined, _options, command: Command) => {
+    const cwd = await prepare(command);
+    const allowed: SecretsAction[] = ['list', 'set', 'remove'];
+    if (!allowed.includes(action as SecretsAction)) {
+      logger.failure(`Unknown action "${action}". Expected one of: ${allowed.join(', ')}`);
+      process.exitCode = 1;
+      return;
+    }
+    process.exitCode = await secretsCommand({ cwd, action: action as SecretsAction, key, json: isJson(command) });
+  });
+
+program
+  .command('privacy')
+  .description('Check what a push to GitHub would publish (files and history) - pushes nothing')
+  .action(async (_options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await privacyCommand({ cwd, json: isJson(command) });
   });
 
 // ---------------------------------------------------------------------------

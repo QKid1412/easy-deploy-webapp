@@ -13,6 +13,7 @@ import { neonProvider } from './neon/index.js';
 import { stripeProvider } from './stripe/index.js';
 import { cloudflareR2Provider } from './cloudflare-r2/index.js';
 import { resendProvider } from './resend/index.js';
+import { renderProvider } from './render/index.js';
 import type { DeploymentContext, Provider } from './types.js';
 import type { EnvVarSpec } from '../environment/manifest.js';
 
@@ -20,6 +21,7 @@ import type { EnvVarSpec } from '../environment/manifest.js';
  * Deployment order. Dependencies flow downwards:
  *   GitHub  - the repository must exist before Vercel can link to it
  *   Vercel  - resolves the production URL that Stripe webhooks need
+ *   Render  - adopts the backend service and resolves its URL (created later, with its env)
  *   Neon    - DATABASE_URL must exist before migrations run
  *   Stripe  - needs the URL from Vercel
  *   R2      - independent
@@ -28,6 +30,7 @@ import type { EnvVarSpec } from '../environment/manifest.js';
 const ORDERED: Provider[] = [
   githubProvider,
   vercelProvider,
+  renderProvider,
   neonProvider,
   stripeProvider,
   cloudflareR2Provider,
@@ -77,9 +80,14 @@ export function hasProvider(id: string): id is ProviderId {
   return current().some((provider) => provider.id === id);
 }
 
-/** The provider that hosts the app (Vercel). */
-export function hostingProvider(): HostingProvider {
-  return getProvider('vercel') as HostingProvider;
+/** The provider that hosts the website (Vercel), or null when the project has none. */
+export function webHost(config: VibeConfig): HostingProvider | null {
+  return config.deployment.provider === 'vercel' ? (getProvider('vercel') as HostingProvider) : null;
+}
+
+/** The provider that hosts the backend service (Render), or null. */
+export function backendHost(config: VibeConfig): HostingProvider | null {
+  return config.backend ? (getProvider('render') as HostingProvider) : null;
 }
 
 /** Providers enabled by a project's configuration, in deployment order. */
@@ -92,4 +100,4 @@ export function providersForServices(config: VibeConfig): ProviderId[] {
   return enabledProviders(config).map((provider) => provider.id);
 }
 
-export { githubProvider, vercelProvider, neonProvider, stripeProvider, cloudflareR2Provider, resendProvider };
+export { githubProvider, vercelProvider, renderProvider, neonProvider, stripeProvider, cloudflareR2Provider, resendProvider };

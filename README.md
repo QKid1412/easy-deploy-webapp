@@ -37,8 +37,9 @@ All of them have a free plan.
 
 | Service | What it does for your app | Needed when |
 | --- | --- | --- |
-| Vercel | Puts your website online | Always |
-| GitHub | Keeps a safe copy of your code | Recommended |
+| Vercel | Puts your website online | Your app has a website |
+| Render | Runs a server: an API, or a whole app in Docker | Your app has a backend |
+| GitHub | Keeps a safe copy of your code | Recommended (needed for Render) |
 | Neon | Stores your data (a database) | Your app saves data |
 | Stripe | Takes payments | Your app sells something |
 | Cloudflare R2 | Stores uploaded files | Your app accepts uploads |
@@ -182,12 +183,12 @@ and offers to fix it and retry. Retrying never creates anything twice.
   (Keychain on Mac, Credential Manager on Windows). They are never written
   into your project, so they can't be uploaded by accident, and they are
   never shown on screen.
+- **Nothing private is pushed.** Before anything goes to GitHub, Vibe Deploy
+  checks every file and your whole history for `.env` files, keys and
+  passwords - including the exact keys you gave it - and stops if it finds one.
 - **Your data is protected.** If a database update would delete anything,
   Vibe Deploy stops and asks you to type `DELETE PRODUCTION DATA` - a stray
   Enter can never delete data.
-- **Secret files are never uploaded.** Before your code is saved to GitHub,
-  Vibe Deploy makes sure `.env` files are excluded, and warns you if a key has
-  been pasted straight into your code.
 - **Deploying twice is harmless.** Everything that already exists is reused.
 
 ---
@@ -202,6 +203,8 @@ and offers to fix it and retry. Retrying never creates anything twice.
 | `vibe-deploy deploy` | Put this app online |
 | `vibe-deploy status` | Is my app live? When did it last deploy? |
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
+| `vibe-deploy secrets` | Keys your app needs that no service provides (an AI key, an auth key) |
+| `vibe-deploy privacy` | Check that nothing private would be pushed |
 | `vibe-deploy help <topic>` | Plain-English answers: `help stripe`, `help "api key"` |
 | `vibe-deploy mode advanced` | Show technical details (keys' names, IDs, raw logs) |
 | `vibe-deploy mode beginner` | Back to plain English (the default) |
@@ -238,8 +241,10 @@ There is no hosted control plane, no account to create, and no telemetry.
 ```text
 GitHub
    │
-   ▼
-Vercel
+   ├──────────────┐
+   ▼              ▼
+Vercel  ◄─────  Render (API / Docker app)
+   │       URLs wired both ways
    │
    ├── Neon PostgreSQL
    │      └── Drizzle ORM
@@ -252,7 +257,8 @@ Vercel
 ```
 
 Every provider is optional, per project. A static site with no database is a
-valid `vibe-deploy` project; so is the full stack.
+valid `vibe-deploy` project; so is the full stack, a website plus a separate
+API, or a single Docker app on Render with no website host at all.
 
 ### All commands
 
@@ -271,6 +277,8 @@ valid `vibe-deploy` project; so is the full stack.
 | `vibe-deploy doctor` | Diagnose the toolchain and every credential |
 | `vibe-deploy services` | What is supported, configured, and in use |
 | `vibe-deploy env [list\|pull\|example\|push]` | Inspect or materialise environment variables (values masked) |
+| `vibe-deploy secrets [list\|set\|remove] [KEY]` | Project keys no provider supplies, kept in the OS keychain |
+| `vibe-deploy privacy` | Scan files and git history for anything private (also runs before every push) |
 | `vibe-deploy credentials show` | Which providers are configured, and where secrets live |
 | `vibe-deploy credentials test` | Validate every stored credential against its API |
 | `vibe-deploy logout` | Remove stored credentials (asks you to type `REMOVE`) |
@@ -290,10 +298,10 @@ and keeps the precise *what / why / fix* error format.
 | OS keychain | All credentials | Never leaves your machine |
 | `~/.vibe-deploy/config.json` | Non-secret preferences (incl. Beginner/Advanced) | No |
 | `~/.vibe-deploy/credentials.index.json` | Which providers are configured | No |
-| `./vibe.config.ts` | Which services this project uses | **Yes** - no secrets |
+| `./vibe.config.ts` | Which services this project uses, secret *names* | **Yes** - no secrets |
 | `./.vibe-deploy/state.json` | Resource ids and the last deploy attempt, for idempotent re-runs | No (gitignored) |
 | `./.vibe-deploy/last-deploy.log` | The masked log of the last deploy | No (gitignored) |
-| Vercel | The real environment variables | n/a |
+| Vercel / Render | The real environment variables | n/a |
 
 `vibe.config.ts` is validated against a schema that actively rejects
 secret-shaped values, so a bad paste is caught before it can be committed.
@@ -318,6 +326,54 @@ before it is pushed: a variable marked sensitive with a `NEXT_PUBLIC_` (or
 **Nothing is printed.** All output passes through a masker that redacts known
 secret values and credential-shaped strings - including inside error messages
 from providers, in both Beginner and Advanced Mode.
+
+### A website plus an API
+
+```ts
+export default {
+  projectName: "my-app",
+  services: { github: true, neon: true },
+  github: { repository: "me/my-app", visibility: "private" },
+  deployment: { provider: "vercel", rootDirectory: "web", framework: "nextjs" },
+  backend: {
+    provider: "render",
+    render: {
+      rootDirectory: "api",
+      runtime: "python",
+      buildCommand: "pip install -r requirements.txt",
+      startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+      preDeployCommand: "alembic upgrade head",
+      healthCheckPath: "/api/v1/health"
+    }
+  },
+  database: { neon: { app: "backend", variables: { pooled: "DATABASE_URL", direct: "DATABASE_URL_DIRECT" } } },
+  secrets: [{ key: "OPENAI_API_KEY", app: "backend" }],
+  env: {
+    public: { NEXT_PUBLIC_API_BASE_URL: "{{backend.url}}/api/v1" },
+    backend: { CORS_ORIGINS: "{{web.url}}" }
+  }
+};
+```
+
+### A single Docker app
+
+```ts
+export default {
+  projectName: "my-site",
+  services: { github: true },
+  deployment: { provider: "none" },
+  backend: {
+    provider: "render",
+    render: {
+      runtime: "docker",
+      dockerCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+      healthCheckPath: "/api/v1/health",
+      disk: { mountPath: "/app/data", sizeGB: 1 }
+    }
+  },
+  secrets: [{ key: "ADMIN_API_KEY", app: "backend" }]
+};
+```
 
 ### Documentation
 

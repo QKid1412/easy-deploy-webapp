@@ -15,7 +15,8 @@ export type ProviderId =
   | 'neon'
   | 'stripe'
   | 'cloudflare-r2'
-  | 'resend';
+  | 'resend'
+  | 'render';
 
 export const PROVIDER_IDS: ProviderId[] = [
   'github',
@@ -24,6 +25,7 @@ export const PROVIDER_IDS: ProviderId[] = [
   'stripe',
   'cloudflare-r2',
   'resend',
+  'render',
 ];
 
 export interface GitHubCredentials {
@@ -92,6 +94,13 @@ export interface ResendCredentials {
   fromEmail: string;
 }
 
+export interface RenderCredentials {
+  apiKey: string;
+  /** Workspace the services are created in ('tea-…' or a user owner id). */
+  ownerId: string;
+  ownerName?: string;
+}
+
 export interface CredentialMap {
   github: GitHubCredentials;
   vercel: VercelCredentials;
@@ -99,6 +108,7 @@ export interface CredentialMap {
   stripe: StripeCredentials;
   'cloudflare-r2': CloudflareR2Credentials;
   resend: ResendCredentials;
+  render: RenderCredentials;
 }
 
 /** Non-secret metadata mirrored into ~/.vibe-deploy/credentials.index.json. */

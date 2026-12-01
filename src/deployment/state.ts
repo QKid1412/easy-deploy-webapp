@@ -71,6 +71,16 @@ export interface ResendState {
   domainVerified?: boolean;
 }
 
+export interface RenderState {
+  serviceId?: string;
+  serviceName?: string;
+  ownerId?: string;
+  /** Public URL, e.g. https://my-app-api.onrender.com */
+  url?: string;
+  latestDeployId?: string;
+  createdByVibeDeploy?: boolean;
+}
+
 export interface MigrationState {
   /** Hash of the last successfully applied migration folder. */
   lastAppliedHash?: string;
@@ -106,6 +116,7 @@ export interface ProjectState {
   stripe?: StripeState;
   r2?: R2State;
   resend?: ResendState;
+  render?: RenderState;
   migrations?: MigrationState;
 }
 

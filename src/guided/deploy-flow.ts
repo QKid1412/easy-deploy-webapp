@@ -14,6 +14,7 @@ import { isAdvanced } from '../core/mode.js';
 import { loadConfig } from '../config/load.js';
 import type { VibeConfig } from '../config/schema.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
+import { listProjectSecretKeys, setProjectSecret } from '../credentials/project-secrets.js';
 import type { ProviderId } from '../credentials/types.js';
 import {
   deploy,
@@ -197,7 +198,8 @@ async function resolveMissingProviders(
     blank();
     say('No problem.');
 
-    const canSkip = id !== 'vercel';
+    // The hosts are what gets deployed; they cannot be switched off from here.
+    const canSkip = id !== 'vercel' && id !== 'render';
     const choice = await ui.select<'connect' | 'skip' | 'back'>({
       message: `Connect ${guide.name}?`,
       options: [
@@ -223,6 +225,32 @@ async function resolveMissingProviders(
       current = await updateServices(projectRoot, analysis, current, withoutProvider(current.services, id));
     }
     // 'back' loops and asks again.
+  }
+}
+
+/**
+ * Asks for each required project secret that is not stored on this computer
+ * yet (hidden input). Values go straight to the OS keychain, never to a file.
+ */
+async function askForMissingSecrets(config: VibeConfig): Promise<void> {
+  const stored = new Set(await listProjectSecretKeys(config.projectName));
+  const missing = config.secrets.filter((secret) => !secret.optional && !stored.has(secret.key));
+  if (missing.length === 0) return;
+
+  blank();
+  say(`Your app needs ${missing.length === 1 ? 'one private value' : `${missing.length} private values`} that only you can provide.`);
+  say(colors.dim("  They are saved in this computer's secure store and sent only to your own services."));
+  for (const secret of missing) {
+    blank();
+    if (secret.description) say(secret.description);
+    if (secret.url) say(colors.dim(`  Get it here: ${secret.url}`));
+    const value = await ui.password({
+      message: secret.key,
+      envVar: secret.key,
+      validate: (input) => (input.trim().length === 0 ? 'The value cannot be empty.' : undefined),
+    });
+    await setProjectSecret(config.projectName, secret.key, value.trim());
+    done(`${secret.key} saved securely`);
   }
 }
 
@@ -363,6 +391,9 @@ export async function runGuidedDeploy(options: GuidedDeployOptions): Promise<num
   const connected = await resolveMissingProviders(projectRoot, analysis, config);
   if (!connected) return 0;
   config = connected;
+
+  // --- Secrets ---------------------------------------------------------------
+  await askForMissingSecrets(config);
 
   blank();
   done('Everything is connected.');

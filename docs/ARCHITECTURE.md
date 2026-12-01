@@ -88,19 +88,22 @@ and URLs that provisioning produced.
  1. Validate vibe.config.ts (schema + cross-field consistency)
  2. Validate that every enabled provider has credentials
  3. Read git state
+ 3b. Privacy gate: nothing private may be pushed (files + history)
  4. GitHub    create or adopt the repository, commit, push
  5. Vercel    create or adopt the project, RESOLVE THE PRODUCTION URL
+ 5b. Render   adopt the backend service if it exists, resolve its URL
  6. Neon      create or adopt the project, resolve branch + database
  7. Stripe    products, prices, webhook endpoint
  8. R2        create or adopt the bucket
  9. Resend    record the sender
-10. Build the environment manifest from every provider
-11. Validate it (this is where secrets-in-public-vars is caught)
-12. Push it to Vercel
+10. Build one manifest per app (website, backend): provider values, project
+    secrets from the keychain, plain settings with {{web.url}}/{{backend.url}}
+11. Validate both before pushing anything
+12. Push the backend's (creating the Render service with it), then the website's
 13. Run migrations (analysed first; destructive statements stop and ask)
-14. Build
-15. Deploy
-16. Verify (probe the health check path)
+14. Deploy the backend and wait until it is live
+15. Build + deploy the website
+16. Verify both (health check paths)
 17. Print the URL
 ```
 

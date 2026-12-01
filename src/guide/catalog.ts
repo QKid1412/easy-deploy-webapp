@@ -14,7 +14,7 @@
 import type { ProviderId } from '../credentials/types.js';
 
 /** What a service does for the app, independent of which company provides it. */
-export type Capability = 'hosting' | 'code' | 'database' | 'payments' | 'storage' | 'email';
+export type Capability = 'hosting' | 'backend' | 'code' | 'database' | 'payments' | 'storage' | 'email';
 
 export interface CapabilityGuide {
   id: Capability;
@@ -36,6 +36,14 @@ export const CAPABILITIES: Record<Capability, CapabilityGuide> = {
     name: 'Hosting',
     why: 'Puts your website on the internet so anyone can open it.',
     provider: 'vercel',
+  },
+  backend: {
+    id: 'backend',
+    emoji: '🧩',
+    name: 'Backend service',
+    why: 'Runs the part of your app that works behind the scenes: an API, background jobs, or a whole app in one container.',
+    examples: ['a Python or Node API', 'a chat server', 'an app packaged with Docker'],
+    provider: 'render',
   },
   code: {
     id: 'code',
@@ -153,6 +161,29 @@ export const PROVIDER_GUIDES: Record<ProviderId, ProviderGuide> = {
     permissions: 'Full access to your personal account (or the team you pick)',
     freeTier: 'The free Hobby plan is enough for personal projects.',
     automates: ['create the website project', 'add your app settings', 'build and publish your app'],
+  },
+  render: {
+    id: 'render',
+    capability: 'backend',
+    emoji: '🧩',
+    name: 'Render',
+    role: 'where your backend service will run',
+    whatIsIt:
+      'Render keeps a server running for the part of your app that is not just web pages - an API, a chat server, or a whole app packaged with Docker - and gives it a web address like my-app-api.onrender.com.',
+    whyConnect: 'Vibe Deploy creates the service from your GitHub code, adds its settings, starts each release and checks that it answers.',
+    signupUrl: 'https://dashboard.render.com/register',
+    keyUrl: 'https://dashboard.render.com/u/settings#api-keys',
+    dashboardUrl: 'https://dashboard.render.com',
+    credentialName: 'API key',
+    keySteps: [
+      'Sign in to Render.',
+      'In Account Settings, open "API Keys" and click "Create API Key".',
+      'Name it "vibe-deploy" and copy the key that starts with "rnd_".',
+      'Also connect GitHub once: Account Settings -> Git Providers -> GitHub, and give Render access to your repository.',
+    ],
+    permissions: 'Full access to the workspace you pick',
+    freeTier: 'A free plan exists, but it sleeps when idle and has no persistent disk; the Starter plan suits a real service.',
+    automates: ['create the backend service', 'add its settings', 'release it and check it answers'],
   },
   neon: {
     id: 'neon',

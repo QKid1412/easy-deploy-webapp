@@ -32,6 +32,7 @@ export const STEP_LABELS: Record<DeployStepId, StepLabel> = {
   check: { active: 'Checking your project...', done: 'Project checked', technical: 'Validate config and credentials' },
   github: { active: 'Saving your code to GitHub...', done: 'Connected GitHub', reused: 'Code saved to GitHub', technical: 'GitHub repository + push' },
   vercel: { active: 'Setting up your website on Vercel...', done: 'Created Vercel project', reused: 'Vercel project ready (reused)', technical: 'Vercel project link/create' },
+  render: { active: 'Setting up your backend on Render...', done: 'Created Render service', reused: 'Backend service ready (reused)', technical: 'Render web service link/create' },
   neon: { active: 'Creating your database...', done: 'Created Neon database', reused: 'Database ready (reused - your data is kept)', technical: 'Neon project, branch and connection string' },
   stripe: { active: 'Connecting payments...', done: 'Connected Stripe', technical: 'Stripe products, prices and webhook endpoint' },
   'cloudflare-r2': { active: 'Setting up file storage...', done: 'Created R2 bucket', reused: 'File storage ready (reused)', technical: 'R2 bucket and S3 credentials' },

@@ -90,6 +90,7 @@ const TITLES: Record<ProviderId, string> = {
   stripe: 'Stripe',
   'cloudflare-r2': 'Cloudflare R2',
   resend: 'Resend',
+  render: 'Render',
 };
 
 function isEnabledFor(id: ProviderId, config: VibeConfig): boolean {
@@ -97,7 +98,9 @@ function isEnabledFor(id: ProviderId, config: VibeConfig): boolean {
     case 'github':
       return config.services.github;
     case 'vercel':
-      return true;
+      return config.deployment.provider === 'vercel';
+    case 'render':
+      return Boolean(config.backend);
     case 'neon':
       return config.services.database === 'neon';
     case 'stripe':

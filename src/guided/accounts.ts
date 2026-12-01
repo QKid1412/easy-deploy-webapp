@@ -29,7 +29,7 @@ import { VERSION } from '../cli/version.js';
 import { blank, done, renderFriendlyError, rule, say, todo } from './shared.js';
 
 /** The order accounts are set up in: code, hosting, then the extras. */
-export const SETUP_ORDER: ProviderId[] = ['github', 'vercel', 'neon', 'stripe', 'cloudflare-r2', 'resend'];
+export const SETUP_ORDER: ProviderId[] = ['github', 'vercel', 'render', 'neon', 'stripe', 'cloudflare-r2', 'resend'];
 
 export type ConnectOutcome = 'connected' | 'skipped' | 'back';
 
