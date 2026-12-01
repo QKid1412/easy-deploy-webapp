@@ -28,7 +28,7 @@ import { VibeError, errorMessage } from '../utils/errors.js';
 import { mask } from '../utils/mask.js';
 import { EnvManifest, type EnvVarSpec } from '../environment/manifest.js';
 import { backendHost, enabledProviders, webHost } from '../providers/registry.js';
-import { getProjectSecrets } from '../credentials/project-secrets.js';
+import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
@@ -288,6 +288,13 @@ async function runStages(
     }
 
     const plan = await buildPlan(context);
+    const stored = new Set(await listProjectSecretKeys(config.projectName).catch(() => []));
+    const unset = config.secrets.filter((secret) => !secret.optional && !stored.has(secret.key));
+    if (unset.length > 0) {
+      plan.warnings.unshift(
+        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: vibe-deploy secrets set <KEY>`,
+      );
+    }
     if (missing.length > 0) {
       plan.warnings.unshift(
         `Run \`vibe-deploy setup\` before deploying: ${missing.map((provider) => provider.title).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not configured.`,

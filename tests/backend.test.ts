@@ -21,6 +21,7 @@ import { createServiceBody } from '../src/providers/render/client.js';
 import { renderServiceName } from '../src/providers/render/index.js';
 import { useProviders, type HostingProvider } from '../src/providers/registry.js';
 import type { DeploymentContext, Provider } from '../src/providers/types.js';
+import { logger } from '../src/core/logger.js';
 import { VibeError } from '../src/utils/errors.js';
 import { makeTempDir, removeDir, restoreStore, useIsolatedStore } from './helpers.js';
 
@@ -330,6 +331,24 @@ describe('deploying a website and a backend', () => {
     expect(error).toBeInstanceOf(VibeError);
     expect((error as VibeError).fix).toContain('Run: vibe-deploy secrets set CLERK_SECRET_KEY');
     expect(world.calls.some((call) => call.endsWith('.env') || call === 'render.create')).toBe(false);
+  });
+
+  it('a dry run names the secrets still to set, and changes nothing', async () => {
+    const world: World = { calls: [], env: { web: {}, backend: {} }, renderExists: false };
+    useProviders(fakes(world));
+    await connectAll();
+    const root = await project(RAW);
+    const lines: string[] = [];
+    logger.setSink((line) => lines.push(line));
+    try {
+      await deploy({ projectRoot: root, target: 'production', dryRun: true, assumeYes: true, force: false, verify: VERIFY });
+    } finally {
+      logger.setSink(null);
+    }
+    const output = lines.join('\n');
+    expect(output).toContain('Secrets not set on this machine: CLERK_SECRET_KEY.');
+    expect(output).not.toContain('OPENAI_API_KEY');
+    expect(world.calls).toEqual([]);
   });
 
   it('refuses a secret in a browser-visible variable', async () => {
