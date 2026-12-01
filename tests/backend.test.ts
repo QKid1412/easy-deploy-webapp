@@ -95,6 +95,13 @@ describe('backend + secrets config', () => {
     const webSecretNoWeb = config({ deployment: { provider: 'none' }, secrets: [{ key: 'A_KEY', app: 'web' }], env: {} });
     expect(validateConsistency(webSecretNoWeb).map((issue) => issue.path)).toContain('secrets.A_KEY');
 
+    const base = config().backend!.render;
+    const freeWithPreDeploy = config({ backend: { render: { ...base, plan: 'free' } } });
+    expect(validateConsistency(freeWithPreDeploy).map((issue) => issue.path)).toEqual(['backend.render.preDeployCommand']);
+    const freeWithDisk = config({ backend: { render: { ...base, plan: 'free', preDeployCommand: undefined, disk: { mountPath: '/data' } } } });
+    expect(validateConsistency(freeWithDisk).map((issue) => issue.path)).toEqual(['backend.render.disk']);
+    expect(validateConsistency(config())).toEqual([]);
+
     const badPlaceholder = config({ env: { public: { NEXT_PUBLIC_X: '{{api.url}}' } } });
     expect(validateConsistency(badPlaceholder)[0].message).toMatch(/Unknown placeholder/);
   });

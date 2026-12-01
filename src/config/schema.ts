@@ -389,6 +389,21 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     });
   }
 
+  const render = config.backend?.render;
+  if (render?.plan === 'free' && render.disk) {
+    issues.push({
+      path: 'backend.render.disk',
+      message: 'Free Render services cannot have a disk. Use plan "starter" or larger, or remove the disk.',
+    });
+  }
+  if (render?.plan === 'free' && render.preDeployCommand) {
+    issues.push({
+      path: 'backend.render.preDeployCommand',
+      message:
+        'Render runs pre-deploy commands only on paid plans. Use plan "starter" or larger, or move the command to the end of buildCommand (e.g. "... && alembic upgrade head").',
+    });
+  }
+
   if (config.deployment.provider === 'none') {
     const wantsWeb = (target: AppTarget) => target === 'web' || target === 'both';
     for (const secret of config.secrets) {

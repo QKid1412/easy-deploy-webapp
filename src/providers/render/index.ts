@@ -333,6 +333,17 @@ class RenderProvider implements Provider {
         changesMade: false,
       });
     }
+    if (settings?.preDeployCommand && settings.plan === 'free') {
+      throw new VibeError('A pre-deploy command needs a paid Render plan', {
+        provider: 'render',
+        reason: 'Render runs pre-deploy commands (such as database migrations) only on paid instance types.',
+        fix: [
+          'Set backend.render.plan to "starter" (or larger) in vibe.config.ts,',
+          `or remove preDeployCommand and append it to the build command: "${settings.buildCommand ?? '<build>'} && ${settings.preDeployCommand}"`,
+        ],
+        changesMade: false,
+      });
+    }
   }
 
   private async waitForDeploy(client: RenderClient, serviceId: string, deployId: string, context: DeploymentContext, timeoutMs = 30 * 60 * 1000): Promise<RenderDeploy> {

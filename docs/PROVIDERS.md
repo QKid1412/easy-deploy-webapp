@@ -122,7 +122,7 @@ backend: {
     // dockerfilePath, dockerContext, dockerCommand   // docker runtime
     preDeployCommand: "alembic upgrade head",          // runs before each release
     healthCheckPath: "/api/v1/health",
-    plan: "starter",                // free plans sleep and have no disk
+    plan: "starter",                // free plans sleep, and have no disk or pre-deploy command
     region: "oregon",               // oregon | ohio | virginia | frankfurt | singapore
     numInstances: 1,
     disk: { name: "data", mountPath: "/app/data", sizeGB: 1 },   // optional, paid plans
