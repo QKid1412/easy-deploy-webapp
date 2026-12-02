@@ -160,10 +160,7 @@ class RenderProvider implements Provider {
     if (!settings) return [];
     const name = renderServiceName(context.config);
     const known = context.state.render?.serviceId;
-    const shape =
-      settings.runtime === 'docker'
-        ? `Docker${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`
-        : `${settings.runtime}${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`;
+    const shape = `${settings.runtime === 'docker' ? 'Docker' : settings.runtime}${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`;
 
     return [
       {

@@ -3,12 +3,14 @@
  *
  * The engine and providers raise precise, technical `VibeError`s. That is the
  * right thing for Advanced Mode and for bug reports, but "Neon API error
- * (401)" means nothing to a beginner. `explainError()` turns any failure into:
+ * (401)" means nothing to a beginner. `explainError()` turns any failure into
+ * a headline, an explanation, advice, what changed and the recovery actions
+ * that fit, e.g.:
  *
  *   ❌ I couldn't connect to Neon.
- *   This usually means the Neon login has expired.
+ *   This usually means the Neon login has expired, or the key was deleted.
+ *   Reconnecting takes about a minute - I'll open Neon for you.
  *   Nothing was changed.
- *   [Reconnect Neon] [Try again] [Skip Neon] [Exit]
  *
  * The technical message is kept (masked) for "Show me what went wrong".
  */

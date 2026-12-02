@@ -130,7 +130,7 @@ async function listEnv(options: EnvOptions): Promise<number> {
 
     const masked = manifest.toMaskedLines().find((line) => line.startsWith(`${spec.key}=`));
     const badge = spec.sensitive ? colors.red('secret') : colors.green('public');
-    logger.print(`  ${masked} ${colors.dim(`[${badge}${colors.dim('')}]`)}`);
+    logger.print(`  ${masked} ${colors.dim(`[${badge}]`)}`);
   }
 
   const issues = manifest.validate();

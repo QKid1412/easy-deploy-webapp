@@ -368,7 +368,6 @@ describe('deploying a website and a backend', () => {
     await expect(deploy({ projectRoot: root, target: 'production', dryRun: false, assumeYes: true, force: false, verify: VERIFY })).rejects.toThrow(
       /validation failed/,
     );
-    // Nothing was pushed anywhere.
     expect(world.calls.filter((call) => call.endsWith('.env') || call === 'render.create')).toEqual([]);
   });
 

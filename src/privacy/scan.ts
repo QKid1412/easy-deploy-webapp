@@ -159,8 +159,8 @@ export async function scanRepository(repoRoot: string, options: ScanOptions = {}
       findings.push({ file, kind: 'a private file in an earlier commit', where: 'history' });
     }
 
-    // Every line ever added, in any commit on any branch, with the same
-    // patterns as above (one regex engine, same results).
+    // Every line ever added, in any commit on any branch, checked with the
+    // same patterns as the working tree.
     const patch = await git(repoRoot, ['log', '--all', '-p', '--no-color', '--no-ext-diff', '-U0', '--format=commit:%H']);
     let commit = '';
     let file = '';
@@ -190,7 +190,6 @@ export async function scanRepository(repoRoot: string, options: ScanOptions = {}
 
   return { findings, filesScanned, commitsScanned };
 }
-
 
 /** Commit author emails that are not GitHub's private noreply address. */
 export async function personalCommitEmails(repoRoot: string): Promise<string[]> {

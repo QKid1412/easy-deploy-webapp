@@ -2,8 +2,8 @@
  * Requirement analysis: "what does this app NEED?"
  *
  * `detectProject()` answers "which libraries are installed". This module goes
- * further and reads the code - imports, environment variable names, API
- * routes, database schemas and config files - to work out which capabilities
+ * further and reads the code (JavaScript and Python) - imports, environment
+ * variable names, API routes, the Prisma schema and .env templates - to work out which capabilities
  * the app needs (a database, payments, file storage, email, sign-in, AI) and
  * maps each one to the Vibe Deploy default stack.
  *
@@ -45,7 +45,7 @@ export interface OptionalService {
 export interface ProjectAnalysis {
   projectRoot: string;
   detection: DetectionResult;
-  /** A package.json (or index.html) was found - there is an app here. */
+  /** A website (package.json, index.html or a web subfolder) or a backend was found. */
   hasApp: boolean;
   frameworkLabel: string | null;
   language: 'TypeScript' | 'JavaScript' | 'Python' | null;

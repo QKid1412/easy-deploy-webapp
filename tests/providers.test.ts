@@ -12,7 +12,6 @@ import {
   enabledProviders,
   getProvider,
   hasProvider,
-  providersForServices,
 } from '../src/providers/registry.js';
 import type {
   DeploymentContext,
@@ -156,7 +155,7 @@ describe('registry', () => {
 describe('service selection', () => {
   it('enables exactly the providers a config selects', () => {
     const config = makeConfig();
-    expect(providersForServices(config)).toEqual([
+    expect(enabledProviders(config).map((provider) => provider.id)).toEqual([
       'github',
       'vercel',
       'neon',
@@ -183,7 +182,7 @@ describe('service selection', () => {
       email: undefined,
     });
 
-    expect(providersForServices(config)).toEqual(['vercel']);
+    expect(enabledProviders(config).map((provider) => provider.id)).toEqual(['vercel']);
   });
 
   it('disables a provider when its service is set to none', () => {

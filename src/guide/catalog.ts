@@ -2,9 +2,9 @@
  * Plain-English knowledge base.
  *
  * Every technical concept the CLI can mention has an entry here, written for
- * someone who has never deployed anything. Wizards, `vibe-deploy help`,
- * `vibe-deploy explain` and the friendly error messages all read from this one
- * place, so the explanations stay consistent.
+ * someone who has never deployed anything. The wizards, `vibe-deploy help`
+ * and the friendly error messages all read from this one place, so the
+ * explanations stay consistent.
  *
  * Rules for the copy:
  *  - say what it DOES for the user's app before saying what it IS;
@@ -379,10 +379,6 @@ export const CONCEPTS: ConceptGuide[] = [
     aliases: ['advanced', 'beginner', 'mode'],
   },
 ];
-
-export function providerGuide(id: ProviderId): ProviderGuide {
-  return PROVIDER_GUIDES[id];
-}
 
 export function capabilityFor(id: ProviderId): CapabilityGuide {
   return CAPABILITIES[PROVIDER_GUIDES[id].capability];

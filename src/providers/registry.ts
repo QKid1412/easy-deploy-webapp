@@ -18,12 +18,13 @@ import type { DeploymentContext, Provider } from './types.js';
 import type { EnvVarSpec } from '../environment/manifest.js';
 
 /**
- * Deployment order. Dependencies flow downwards:
- *   GitHub  - the repository must exist before Vercel can link to it
- *   Vercel  - resolves the production URL that Stripe webhooks need
+ * Deployment order. Dependencies flow downwards; each provider runs only
+ * when enabled (Vercel and Render are each optional):
+ *   GitHub  - the repository must exist before Vercel or Render can build from it
+ *   Vercel  - resolves the website URL that Stripe webhooks need
  *   Render  - adopts the backend service and resolves its URL (created later, with its env)
  *   Neon    - DATABASE_URL must exist before migrations run
- *   Stripe  - needs the URL from Vercel
+ *   Stripe  - needs the website URL from Vercel for its webhook
  *   R2      - independent
  *   Resend  - independent
  */
@@ -94,10 +95,3 @@ export function backendHost(config: VibeConfig): HostingProvider | null {
 export function enabledProviders(config: VibeConfig): Provider[] {
   return current().filter((provider) => provider.isEnabled(config));
 }
-
-/** Maps a service selection to the provider ids it implies. */
-export function providersForServices(config: VibeConfig): ProviderId[] {
-  return enabledProviders(config).map((provider) => provider.id);
-}
-
-export { githubProvider, vercelProvider, renderProvider, neonProvider, stripeProvider, cloudflareR2Provider, resendProvider };

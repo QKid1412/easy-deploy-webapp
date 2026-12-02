@@ -25,7 +25,7 @@ export interface GlobalConfig {
     neonRegion: string;
     stripeEnvironment: 'test' | 'live';
     r2PublicAccess: 'private' | 'public';
-    /** Providers pre-selected by `vibe-deploy init`. */
+    /** Providers connected through setup on this machine. */
     services: string[];
   };
 }

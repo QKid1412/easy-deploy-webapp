@@ -57,7 +57,7 @@ export async function initCommand(options: InitOptions): Promise<number> {
 
     if (action === 'edit') {
       const loaded = await loadConfig(projectRoot);
-      return runWizard(projectRoot, loaded?.config, options);
+      return runWizard(projectRoot, loaded?.config);
     }
   }
 
@@ -93,7 +93,7 @@ export async function initCommand(options: InitOptions): Promise<number> {
     }
   }
 
-  return runWizard(projectRoot, undefined, options, detection);
+  return runWizard(projectRoot, undefined, detection);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,7 +146,6 @@ function renderDetection(detection: DetectionResult): void {
 async function runWizard(
   projectRoot: string,
   current: VibeConfig | undefined,
-  options: InitOptions,
   detection?: DetectionResult,
 ): Promise<number> {
   const detected = detection ?? (await detectProject(projectRoot));

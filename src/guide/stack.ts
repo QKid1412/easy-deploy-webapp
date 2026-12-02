@@ -2,8 +2,8 @@
  * The Vibe Deploy Default Stack.
  *
  * One opinionated answer for every architecture question, so a beginner can
- * pick "✨ Use Vibe Deploy defaults" (or "❓ I don't know — choose for me")
- * and end up with a stack that suits a normal SaaS.
+ * pick "✨ Use Vibe Deploy defaults" and end up with a stack that suits a
+ * normal SaaS.
  */
 import type { VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
@@ -37,7 +37,7 @@ export function renderDefaultStack(): void {
   logger.print(colors.bold('Vibe Deploy Default Stack'));
   logger.print('');
   for (const entry of DEFAULT_STACK) {
-    logger.print(`${colors.dim(entry.role)}`);
+    logger.print(colors.dim(entry.role));
     logger.print(`  ${colors.cyan('→')} ${entry.choice}`);
   }
   logger.print('');

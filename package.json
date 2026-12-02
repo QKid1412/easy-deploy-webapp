@@ -54,7 +54,6 @@
     "@clack/prompts": "^0.8.2",
     "@octokit/rest": "^21.0.2",
     "commander": "^12.1.0",
-    "dotenv": "^16.4.7",
     "picocolors": "^1.1.1",
     "resend": "^4.0.1",
     "stripe": "^17.4.0",

@@ -1,6 +1,6 @@
 /**
  * Thin JSON HTTP client used by the providers that talk to documented REST
- * APIs directly (Vercel, Neon, Cloudflare).
+ * APIs directly (Vercel, Neon, Cloudflare, Render).
  *
  * Responsibilities:
  *  - attach auth headers
@@ -65,7 +65,7 @@ function extractMessage(payload: unknown, fallback: string): string {
     }
     if (typeof error === 'string') return error;
 
-    // Neon: { message } / { errors: [{ message }] }
+    // Neon / Render: { message }
     if (typeof record.message === 'string') return record.message;
 
     // Cloudflare: { errors: [{ code, message }] }
@@ -121,7 +121,6 @@ export class HttpClient {
     try {
       response = await fetch(url, { method, headers, body, signal: controller.signal });
     } catch (cause) {
-      clearTimeout(timer);
       const aborted = cause instanceof Error && cause.name === 'AbortError';
       throw new VibeError(`${this.provider} request failed`, {
         provider: this.provider,
@@ -148,9 +147,6 @@ export class HttpClient {
       }
     }
 
-    if (response.status === 404 && options.nullOn?.includes(404)) {
-      return null as T;
-    }
     if (options.nullOn?.includes(response.status)) {
       return null as T;
     }

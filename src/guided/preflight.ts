@@ -489,7 +489,10 @@ export function renderPreflight(report: PreflightReport): void {
   else say(`${report.blockers.length} thing${report.blockers.length === 1 ? '' : 's'} need${report.blockers.length === 1 ? 's' : ''} fixing first.`);
 }
 
-/** Applies a non-interactive fix. Connect fixes are handled by the caller. */
+/**
+ * Applies a fix that needs no questions (gitignore, untrack-env). The caller
+ * handles the interactive ones (connect, enable-*, add-analytics).
+ */
 export async function applyFix(projectRoot: string, fix: FixKind): Promise<boolean> {
   switch (fix.kind) {
     case 'gitignore':

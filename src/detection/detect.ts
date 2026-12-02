@@ -2,7 +2,9 @@
  * Project detection.
  *
  * Inspects an existing project to propose a sensible configuration instead of
- * asking the user to describe a codebase the CLI can read for itself.
+ * asking the user to describe a codebase the CLI can read for itself. Covers
+ * the JavaScript website (package.json at the root or in frontend/, web/,
+ * client/) and, via `backend.ts`, a Python or Docker backend.
  *
  * Detection NEVER provisions anything and never writes to the project - it
  * only produces a suggestion that `vibe-deploy init` presents for approval.
@@ -301,17 +303,13 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
 
   const suggestion: VibeConfig['services'] = {
     github: true,
+    // Drizzle implies a database: an ORM without one fails validateConsistency.
     database: has('postgres') || has('neon') || has('drizzle') ? 'neon' : 'none',
     orm: has('drizzle') ? 'drizzle' : 'none',
     payments: has('stripe') ? 'stripe' : 'none',
     storage: has('r2') || has('s3') || has('upload') ? 'r2' : 'none',
     email: has('resend') ? 'resend' : 'none',
   };
-
-  // Drizzle without a database would be inconsistent - see validateConsistency.
-  if (suggestion.orm === 'drizzle' && suggestion.database === 'none') {
-    suggestion.database = 'neon';
-  }
 
   return {
     projectRoot,

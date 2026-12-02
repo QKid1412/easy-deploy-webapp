@@ -203,14 +203,6 @@ export function maskSqlLiterals(sql: string): string {
   return out.join('');
 }
 
-/**
- * Backwards-compatible alias: returns the document with comments and literal
- * contents removed. Used by tests and by anything that only needs the text.
- */
-export function stripSqlNoise(sql: string): string {
-  return maskSqlLiterals(normaliseBreakpoints(sql));
-}
-
 interface SplitStatement {
   /** The statement exactly as the author wrote it. */
   text: string;

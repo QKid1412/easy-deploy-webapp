@@ -11,9 +11,8 @@
  *   provision()           create or reuse remote resources (idempotent)
  *   configureEnvironment() contribute environment variables
  *
- * Optional hooks:
+ * Optional hook:
  *   postDeploy()          runs once the deployment URL is known
- *   status()              richer reporting for `vibe-deploy status`
  */
 import type { VibeConfig } from '../config/schema.js';
 import type { ProviderId } from '../credentials/types.js';
@@ -74,9 +73,9 @@ export interface DeploymentContext {
   /** Allow operations that normally require an extra confirmation. */
   force: boolean;
   /**
-   * Production/preview URL of the deployment. Populated by the hosting
-   * provider during provision() so that later providers (Stripe webhooks,
-   * R2 public URLs) can reference it before the build runs.
+   * Public URL of the website (Vercel), unset when there is no website host.
+   * Resolved during Vercel's provision() so that later providers (Stripe
+   * webhooks) can reference it before the build runs.
    */
   deploymentUrl?: string;
   /** Public URL of the backend service (Render), once known. */
@@ -117,9 +116,4 @@ export interface Provider {
 
   /** Optional: runs after the application has been deployed. */
   postDeploy?(context: DeploymentContext): Promise<void>;
-}
-
-/** Convenience: a provider that is configured but not enabled for a project. */
-export function disabledResult(title: string): ValidationResult {
-  return { ok: false, checks: [], warnings: [], error: `${title} is not configured` };
 }

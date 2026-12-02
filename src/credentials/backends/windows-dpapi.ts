@@ -59,8 +59,8 @@ export class WindowsDpapiBackend implements SecretStoreBackend {
   }
 
   private blobPath(key: string): string {
-    // Hash the key so provider ids never leak into filenames in a way that
-    // breaks on odd characters; the mapping stays stable across runs.
+    // Hash the key: store keys contain ':' (invalid in Windows filenames), and
+    // the hash keeps the mapping stable across runs.
     const digest = createHash('sha256').update(key).digest('hex').slice(0, 32);
     return join(globalDir(), 'dpapi', `${digest}.dat`);
   }

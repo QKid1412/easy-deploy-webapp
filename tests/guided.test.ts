@@ -5,7 +5,6 @@
  */
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
 import { classifyError, explainError, normaliseProvider } from '../src/guide/friendly-errors.js';
 import { CONCEPTS, PROVIDER_GUIDES, findTopic } from '../src/guide/catalog.js';
 import { analyzeProject } from '../src/detection/requirements.js';
@@ -29,7 +28,9 @@ import { runHome } from '../src/guided/home.js';
 import { timeAgo } from '../src/guided/status-view.js';
 import { renderError } from '../src/cli/errors.js';
 import { listConfiguredProviders } from '../src/credentials/manager.js';
+import { getProvider } from '../src/providers/registry.js';
 import { run, runCapture } from '../src/utils/exec.js';
+import { pathExists, readText } from '../src/utils/fs.js';
 import { makeConfig, makeTempDir, removeDir, writeProjectFile } from './helpers.js';
 import {
   FAKE_SECRETS,
@@ -363,7 +364,6 @@ describe('preflight security checks', () => {
     expect(await applyFix(dir, { kind: 'untrack-env', files: ['.env'] })).toBe(true);
     const tracked = (await runCapture('git', ['ls-files', '--cached'], { cwd: dir })) ?? '';
     expect(tracked).not.toMatch(/^\.env$/m);
-    const { pathExists } = await import('../src/utils/fs.js');
     expect(await pathExists(join(dir, '.env'))).toBe(true);
   });
 
@@ -547,7 +547,6 @@ describe('connecting one provider', () => {
         { match: /API key$/, answer: FAKE_SECRETS.apiKey },
       ],
     });
-    const { getProvider } = await import('../src/providers/registry.js');
     const provider = getProvider('resend');
     const original = provider.authenticate.bind(provider);
     let calls = 0;
@@ -700,10 +699,8 @@ describe('.gitignore safety net', () => {
   it('writes .env protections before the wizard commits anything', async () => {
     const dir = await project({ 'package.json': '{}' });
     await applyFix(dir, { kind: 'gitignore' });
-    const { readText } = await import('../src/utils/fs.js');
     const gitignore = (await readText(join(dir, '.gitignore'))) ?? '';
     expect(gitignore).toContain('.env');
     expect(gitignore).toContain('.env.local');
-    await writeFile(join(dir, 'unused'), '');
   });
 });

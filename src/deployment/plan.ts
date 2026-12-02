@@ -1,9 +1,8 @@
 /**
  * Deployment planning.
  *
- * `plan()` is what `--dry-run` prints and what the engine follows. Building it
- * performs read-only calls only: no resource is created, and no credential is
- * written, while a plan is produced.
+ * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
+ * only: no resource is created and no credential is written.
  */
 import type { VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
@@ -55,7 +54,7 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     }
   }
 
-  // Environment + migrations + build are engine-level concerns, not provider
+  // The environment and migrations are engine-level concerns, not provider
   // ones, so they are appended here rather than owned by a single provider.
   actions.push({
     provider: 'core',

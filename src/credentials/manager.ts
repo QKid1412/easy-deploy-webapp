@@ -48,8 +48,9 @@ function registerRecordSecrets(record: unknown): void {
   }
   if (record && typeof record === 'object') {
     for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
-      // Publishable keys, emails, regions and ids are not secret; registering
-      // them would mask harmless output such as the account name.
+      // Publishable keys, emails, regions, names and display settings are not
+      // secret; registering them would mask harmless output such as the
+      // account name.
       if (/^(publishableKey|fromEmail|defaultRegion|method|orgName|accountName|login|username|teamSlug|defaultVisibility|defaultEnvironment|defaultPublicAccess|publicUrlBase)$/.test(key)) {
         continue;
       }

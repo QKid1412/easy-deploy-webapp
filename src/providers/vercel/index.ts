@@ -1,7 +1,8 @@
 /**
- * Vercel provider - the hosting target.
+ * Vercel provider - hosts the website (enabled when deployment.provider is
+ * 'vercel'; a project may instead have only a Render backend).
  *
- * Owns three things no other provider does:
+ * Owns:
  *  - the project (created once, reused forever)
  *  - the production URL, resolved BEFORE the build so that Stripe webhooks and
  *    public asset URLs can be configured in the same run
@@ -374,7 +375,11 @@ class VercelProvider implements Provider {
   // Environment push + deploy (called by the deployment engine)
   // -------------------------------------------------------------------------
 
-  /** Pushes the merged manifest, replacing values that changed. */
+  /**
+   * Upserts every variable in the merged manifest. `pushed` counts keys that
+   * were new; `unchanged` counts keys that already existed (their values are
+   * still overwritten).
+   */
   async pushEnvironment(
     context: DeploymentContext,
     specs: EnvVarSpec[],
@@ -581,7 +586,7 @@ class VercelProvider implements Provider {
   }
 }
 
-/** Extracts the deployment URL the CLI prints on its last line. */
+/** Extracts the last `*.vercel.app` URL the CLI printed (the deployment URL). */
 export function extractDeploymentUrl(output: string): string | null {
   const matches = output.match(/https:\/\/[^\s]+\.vercel\.app/g);
   if (!matches || matches.length === 0) return null;

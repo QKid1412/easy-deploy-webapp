@@ -136,13 +136,14 @@ async function ask(question: Question, analysis: ProjectAnalysis, preset: boolea
   let chosen = answer === 'yes';
   if (answer === 'idk') {
     chosen = detected;
+    const topic = question.title.split(' ').slice(1).join(' ').toLowerCase();
     blank();
     if (question.need === 'code') {
       say("✓ I'll keep a copy on GitHub - it's free and makes updates automatic.");
     } else if (detected) {
-      say(`✓ I found ${question.title.split(' ').slice(1).join(' ').toLowerCase()} code in your app, so I'll set it up.`);
+      say(`✓ I found ${topic} code in your app, so I'll set it up.`);
     } else {
-      say(`✓ I didn't find any ${question.title.split(' ').slice(1).join(' ').toLowerCase()} code, so I'll leave it off.`);
+      say(`✓ I didn't find any ${topic} code, so I'll leave it off.`);
       say(colors.dim('  You can turn it on later from "⚙️ Configure this project".'));
     }
   }

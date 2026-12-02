@@ -8,7 +8,7 @@
  *    loudly with an actionable message when no default exists;
  *  - prompts marked `advanced` resolve to their recommended default in
  *    Beginner Mode, so a beginner is never asked about regions or scopes;
- *  - every rendered string is masked;
+ *  - spinner text is masked, like every line printed through the logger;
  *  - tests can drive every prompt through `setPromptDriver()`.
  */
 import * as clack from '@clack/prompts';
@@ -20,7 +20,7 @@ import { isBeginner } from './mode.js';
 
 let interactive = true;
 
-/** Enables/disables prompting. Disabled by `--yes` or a non-TTY stdin. */
+/** Enables/disables prompting. The CLI disables it for `--yes`, `--json`, CI and non-TTY stdin. */
 export function setInteractive(value: boolean): void {
   interactive = value;
 }
@@ -117,52 +117,6 @@ export function heading(title: string): void {
   logger.heading(title);
 }
 
-/** A titled card with a heavy rule above and below, used by the wizards. */
-export function card(title: string, body: string[]): void {
-  logger.print('');
-  logger.print(pc.dim('━'.repeat(40)));
-  logger.print(pc.bold(title));
-  logger.print('');
-  for (const line of body) logger.print(line);
-  logger.print(pc.dim('━'.repeat(40)));
-}
-
-/** Clack's boxed notes write straight to stdout; tests route them via the logger. */
-function useClackFraming(): boolean {
-  return driver === null && !logger.isConsoleSuppressed();
-}
-
-export function note(message: string, title?: string): void {
-  if (logger.isJsonMode()) return;
-  if (!useClackFraming()) {
-    if (title) logger.print(pc.bold(title));
-    for (const line of message.split('\n')) logger.print(`  ${line}`);
-    return;
-  }
-  clack.note(mask(message), title);
-  logger.noteExternalOutput();
-}
-
-export function intro(message: string): void {
-  if (logger.isJsonMode()) return;
-  if (!useClackFraming()) {
-    logger.print(message);
-    return;
-  }
-  clack.intro(pc.bgCyan(pc.black(` ${message} `)));
-  logger.noteExternalOutput();
-}
-
-export function outro(message: string): void {
-  if (logger.isJsonMode()) return;
-  if (!useClackFraming()) {
-    logger.print(message);
-    return;
-  }
-  clack.outro(mask(message));
-  logger.noteExternalOutput();
-}
-
 // ---------------------------------------------------------------------------
 // Prompts
 // ---------------------------------------------------------------------------
@@ -187,7 +141,7 @@ export interface TextOptions extends AdvancedFlag {
   defaultValue?: string;
   /** Return an error string to reject, or undefined to accept. */
   validate?: (value: string) => string | undefined;
-  /** Used in non-interactive mode; also shown as the default. */
+  /** Used in non-interactive mode and for a skipped `advanced` prompt. */
   fallback?: string;
   /** Environment variable that can supply this value in CI. */
   envVar?: string;
@@ -541,4 +495,3 @@ export async function withSpinner<T>(
   }
 }
 
-export { clack };

@@ -2,9 +2,9 @@
  * `vibe.config.ts` schema.
  *
  * The project config describes WHAT a project uses. It never contains
- * credentials - those live in the OS keychain, per machine. The schema below
- * actively rejects anything that looks like a secret so a bad copy/paste is
- * caught before it can be committed.
+ * credentials - those live in the OS keychain, per machine. The schema rejects
+ * secret-looking keys and values in env.public / env.backend so a bad
+ * copy/paste is caught before it can be committed.
  */
 import { z } from 'zod';
 
@@ -21,7 +21,6 @@ export const RENDER_REGIONS = ['oregon', 'ohio', 'virginia', 'frankfurt', 'singa
 
 /** Which deployed app receives a value: the website, the backend service, or both. */
 export const APP_TARGETS = ['web', 'backend', 'both'] as const;
-export type AppTarget = (typeof APP_TARGETS)[number];
 
 /** Environment variable names: upper-case letters, digits and underscores. */
 const ENV_KEY = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Use UPPER_SNAKE_CASE names, e.g. CLERK_SECRET_KEY');
@@ -302,8 +301,8 @@ export const vibeConfigSchema = z.object({
       generate: z.boolean().default(true),
       /**
        * Destructive statements always require an explicit confirmation.
-       * This flag can never be set from config - it exists so the type is
-       * honest about the default.
+       * This flag can never be true - it exists so the type is honest about
+       * the default.
        */
       allowDestructive: z.literal(false).default(false),
     })
@@ -318,7 +317,10 @@ export const vibeConfigSchema = z.object({
       public: publicEnvSchema.default({}),
       /** Non-secret values for the backend service. Same rules and placeholders. */
       backend: publicEnvSchema.default({}),
-      /** Extra variables the project needs that vibe-deploy cannot derive. */
+      /**
+       * Variable names that must be set for the website or the backend (by a
+       * provider, a secret, or env.public / env.backend). A missing one stops the deploy.
+       */
       required: z.array(z.string()).default([]),
     })
     .optional(),
@@ -331,7 +333,7 @@ export const vibeConfigSchema = z.object({
     })
     .default({ allow: [] }),
 
-  /** Health check path probed after deployment. */
+  /** Website health check path probed after deployment (the backend uses backend.render.healthCheckPath). */
   healthCheckPath: z.string().default('/api/health'),
 });
 
@@ -411,13 +413,12 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
   }
 
   if (config.deployment.provider === 'none') {
-    const wantsWeb = (target: AppTarget) => target === 'web' || target === 'both';
     for (const secret of config.secrets) {
       if (secret.app === 'web') {
         issues.push({ path: `secrets.${secret.key}`, message: 'This secret targets the website, but there is no website host.' });
       }
     }
-    if (config.services.database === 'neon' && wantsWeb(config.database?.neon.app ?? 'web') && config.database?.neon.app !== 'both') {
+    if (config.services.database === 'neon' && (config.database?.neon.app ?? 'web') === 'web') {
       issues.push({ path: 'database.neon.app', message: 'There is no website host; set database.neon.app to "backend".' });
     }
     if (Object.keys(config.env?.public ?? {}).length > 0) {

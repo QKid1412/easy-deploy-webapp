@@ -14,7 +14,7 @@
  *     Remove a connection
  *     Back
  */
-import { logger, colors } from '../core/logger.js';
+import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
 import { getBackend } from '../credentials/store.js';
@@ -158,7 +158,7 @@ export async function runCredentialsMenu(): Promise<number> {
         await removeConnection(connected);
         break;
       case 'back':
-        logger.print('');
+        blank();
         return 0;
     }
   }

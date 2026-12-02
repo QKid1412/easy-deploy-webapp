@@ -2,7 +2,8 @@
  * "🚀 Deploy this app" - the Just Deploy It happy path.
  *
  *   look at the project -> show the plan -> set up Git -> connect anything
- *   missing -> final check -> deploy with progress -> success (or recovery)
+ *   missing -> ask for project secrets -> final check -> deploy with
+ *   progress -> success (or recovery)
  *
  * The user never has to know which services were chosen or why; every
  * decision has a recommended default, and every problem offers a fix.

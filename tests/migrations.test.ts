@@ -5,21 +5,24 @@
  * user's production data.
  */
 import { describe, it, expect } from 'vitest';
-import { analyzeSql, analyzeSqlFiles, splitStatements, stripSqlNoise } from '../src/migrations/safety.js';
+import { analyzeSql, analyzeSqlFiles, splitStatements } from '../src/migrations/safety.js';
 import { hashMigrations } from '../src/migrations/drizzle.js';
 
-describe('stripSqlNoise', () => {
-  it('removes line and block comments', () => {
-    const stripped = stripSqlNoise('SELECT 1; -- DROP TABLE users\n/* DROP TABLE orders */');
-    expect(stripped).not.toContain('DROP TABLE');
+describe('comments and quoted text are never statements', () => {
+  it('ignores line and block comments', () => {
+    expect(analyzeSql('SELECT 1; -- DROP TABLE users\n/* DROP TABLE orders */').destructive).toEqual([]);
   });
 
-  it('empties string literals', () => {
-    expect(stripSqlNoise("INSERT INTO t VALUES ('DROP TABLE users')")).not.toContain('DROP TABLE');
+  it('ignores string literals', () => {
+    expect(analyzeSql("INSERT INTO t VALUES ('DROP TABLE users')").destructive).toEqual([]);
   });
 
-  it('empties quoted identifiers', () => {
-    expect(stripSqlNoise('SELECT "drop table" FROM t')).not.toContain('drop table');
+  it('ignores quoted identifiers', () => {
+    expect(analyzeSql('SELECT "drop table" FROM t').destructive).toEqual([]);
+  });
+
+  it('still flags the same statement when it is real', () => {
+    expect(analyzeSql('DROP TABLE users;').destructive).toHaveLength(1);
   });
 });
 

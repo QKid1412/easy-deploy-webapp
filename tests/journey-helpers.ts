@@ -130,7 +130,7 @@ function envFor(id: ProviderId): Array<{ key: string; value: string }> {
   }
 }
 
-/** Reads/writes the state slot where the real provider keeps its resource id. */
+/** Reads the state slot where the real provider keeps its resource id. */
 function existingId(id: ProviderId, context: DeploymentContext): string | undefined {
   switch (id) {
     case 'github':
@@ -249,7 +249,6 @@ export const fakeVerify = async (): Promise<VerificationResult> => ({
 
 export interface Journey {
   project: string;
-  home: string;
   world: FakeWorld;
   prompts: PromptRecord[];
   opened: string[];
@@ -349,7 +348,6 @@ export async function startJourney(options: JourneyOptions = {}): Promise<Journe
 
   return {
     project,
-    home,
     world,
     prompts,
     opened,
