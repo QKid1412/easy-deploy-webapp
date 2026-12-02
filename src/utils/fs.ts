@@ -4,20 +4,12 @@
  */
 import { constants } from 'node:fs';
 import { access, mkdir, readFile, readdir, writeFile, rm, stat, chmod } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 
 export async function pathExists(target: string): Promise<boolean> {
   try {
     await access(target, constants.F_OK);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function isDirectory(target: string): Promise<boolean> {
-  try {
-    return (await stat(target)).isDirectory();
   } catch {
     return false;
   }
@@ -87,24 +79,6 @@ export async function listDir(target: string): Promise<string[]> {
     return await readdir(target);
   } catch {
     return [];
-  }
-}
-
-/**
- * Walks up from `startDir` looking for any of `names`.
- * Returns the absolute path of the first match, or null.
- */
-export async function findUp(names: string[], startDir: string): Promise<string | null> {
-  let current = resolve(startDir);
-
-  for (;;) {
-    for (const name of names) {
-      const candidate = resolve(current, name);
-      if (await pathExists(candidate)) return candidate;
-    }
-    const parent = dirname(current);
-    if (parent === current) return null;
-    current = parent;
   }
 }
 

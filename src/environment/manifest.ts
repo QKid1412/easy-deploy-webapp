@@ -56,11 +56,12 @@ export function looksSecret(key: string): boolean {
 
 export class EnvManifest {
   private readonly vars = new Map<string, EnvVarSpec>();
+  private readonly conflicts: EnvIssue[] = [];
 
   /**
-   * Adds a variable. Later writers win, but a conflicting value from a
-   * different provider is reported by `validate()` rather than silently
-   * overwritten.
+   * Adds a variable. Later writers win; a conflicting value from a different
+   * provider is also reported as a warning by `validate()`, so the overwrite
+   * is never silent.
    */
   add(spec: EnvVarSpec): this {
     const existing = this.vars.get(spec.key);
@@ -79,8 +80,6 @@ export class EnvManifest {
     for (const spec of specs) this.add(spec);
     return this;
   }
-
-  private readonly conflicts: EnvIssue[] = [];
 
   has(key: string): boolean {
     return this.vars.has(key);

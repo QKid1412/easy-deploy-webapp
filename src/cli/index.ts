@@ -6,13 +6,14 @@
  * the project and walks through setup and deployment. Every classic command
  * still exists for scripts, CI and Advanced Mode.
  *
- * Global flags applied before any command runs:
+ * Global flags applied before any command runs (see `prepare()`):
  *   --yes        non-interactive: prompts resolve to their documented defaults
  *   --advanced   show technical details (keys' names, ids, raw logs)
  *   --beginner   plain-English mode (the default)
  *   --debug      include stack traces in error output
  *   --quiet      errors only
  *   --json       machine-readable output where a command supports it
+ *   --cwd        run as if started in another directory
  */
 import { Command } from 'commander';
 import { logger } from '../core/logger.js';
@@ -89,8 +90,8 @@ async function prepare(command: Command): Promise<string> {
   else if (flags.beginner) setModeOverride('beginner');
   await loadMode();
 
-  // Non-interactive when --yes is passed, when stdin is not a TTY (piped input,
-  // CI), or when a CI environment variable is present.
+  // Non-interactive with --yes or --json, when stdin is not a TTY (piped input,
+  // CI), or when CI=true / VIBE_DEPLOY_NON_INTERACTIVE=1 is set.
   const nonInteractive =
     (flags.yes ?? local.yes ?? false) ||
     json ||

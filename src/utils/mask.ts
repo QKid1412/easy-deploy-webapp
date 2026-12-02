@@ -27,18 +27,9 @@ export function registerSecret(value: string | null | undefined): void {
   registry.add(trimmed);
 }
 
-export function registerSecrets(values: Array<string | null | undefined>): void {
-  for (const value of values) registerSecret(value);
-}
-
 /** Clears the in-memory registry (used by tests). */
 export function clearSecretRegistry(): void {
   registry.clear();
-}
-
-/** Count of registered secrets - diagnostics only, never the values. */
-export function registeredSecretCount(): number {
-  return registry.size;
 }
 
 interface PatternRule {

@@ -5,8 +5,9 @@
  * own package manager, so the project's pinned drizzle-kit version is used -
  * never a copy bundled with this CLI.
  *
- * Every generated statement is analysed first: a migration that can destroy
- * data stops and asks, and declining leaves the database untouched.
+ * Every .sql file in the migrations folder is analysed before `migrate` runs:
+ * a migration that can destroy data stops and asks, and declining leaves the
+ * database untouched.
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -111,7 +112,10 @@ export async function readMigrationFiles(
   return files;
 }
 
-/** Stable hash of the migration set, used to skip no-op runs. */
+/**
+ * Stable hash of the migration set. Saved after a successful run so preflight
+ * can tell whether the current set was already applied.
+ */
 export function hashMigrations(files: Array<{ path: string; sql: string }>): string {
   const hash = createHash('sha256');
   for (const file of files.sort((a, b) => a.path.localeCompare(b.path))) {
@@ -155,7 +159,7 @@ async function packageRunner(projectRoot: string): Promise<{ command: string; pr
 
 /**
  * Generates (optionally) and applies migrations.
- * Returns without touching the database when there is nothing to do.
+ * Returns without touching the database when there are no migration files.
  */
 export async function runMigrations(options: MigrationRunOptions): Promise<MigrationRunResult> {
   const { projectRoot, config, databaseUrl } = options;
@@ -255,10 +259,8 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     }
   }
 
-  if (analysis.risky.length > 0) {
-    for (const finding of analysis.risky) {
-      logger.warn(`${finding.rule}: ${finding.message}`);
-    }
+  for (const finding of analysis.risky) {
+    logger.warn(`${finding.rule}: ${finding.message}`);
   }
 
   // --- 4. Apply ------------------------------------------------------------

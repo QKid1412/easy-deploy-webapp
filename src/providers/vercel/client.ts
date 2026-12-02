@@ -125,6 +125,20 @@ export class VercelClient {
     );
   }
 
+  /**
+   * Turns Web Analytics on or off for a project. This is the toggle listed in
+   * Vercel's REST reference (POST /web/insights/toggle); the projects API has
+   * no documented field for it. Callers treat a failure as non-fatal.
+   */
+  async setWebAnalytics(projectId: string, enabled: boolean): Promise<boolean> {
+    const response = await this.http.post<{ value?: boolean }>(
+      'web/insights/toggle',
+      { value: enabled },
+      { query: this.scope({ projectId }) },
+    );
+    return response?.value ?? enabled;
+  }
+
   async listDomains(projectId: string): Promise<VercelDomain[]> {
     const response = await this.http.get<{ domains: VercelDomain[] }>(
       `v9/projects/${encodeURIComponent(projectId)}/domains`,
@@ -286,8 +300,9 @@ export async function vercelClient(): Promise<{
 }
 
 /**
- * Picks the canonical production domain for a project.
- * Prefers the shortest `*.vercel.app` domain, which is the auto-assigned one.
+ * Picks the canonical production domain for a project: the shortest verified
+ * custom domain, else the shortest `*.vercel.app` domain (the auto-assigned
+ * one), else `<projectName>.vercel.app`.
  */
 export function pickProductionDomain(domains: VercelDomain[], projectName: string): string | null {
   const custom = domains.filter((domain) => !domain.name.endsWith('.vercel.app') && domain.verified);

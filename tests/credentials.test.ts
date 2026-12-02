@@ -18,6 +18,8 @@ import { readIndex, InMemoryBackend, getBackend, setBackend } from '../src/crede
 import { EncryptedFileBackend } from '../src/credentials/backends/encrypted-file.js';
 import { mask, clearSecretRegistry, REDACTED } from '../src/utils/mask.js';
 import { AuthError } from '../src/utils/errors.js';
+import { readText } from '../src/utils/fs.js';
+import { encryptedStorePath } from '../src/core/paths.js';
 import { makeTempDir, removeDir, useIsolatedStore, restoreStore } from './helpers.js';
 
 const originalHome = process.env.VIBE_DEPLOY_HOME;
@@ -165,8 +167,6 @@ describe('encrypted file backend', () => {
     const backend = new EncryptedFileBackend();
     await backend.set('provider:test', 'plaintext-secret-value');
 
-    const { readText } = await import('../src/utils/fs.js');
-    const { encryptedStorePath } = await import('../src/core/paths.js');
     const contents = (await readText(encryptedStorePath())) ?? '';
 
     expect(contents).not.toContain('plaintext-secret-value');

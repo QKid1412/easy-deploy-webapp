@@ -1,8 +1,9 @@
 /**
  * Resend provider.
  *
- * Email is the simplest integration in the toolkit: there is nothing to
- * provision, only a key to validate and two environment variables to publish.
+ * Email is the simplest integration in the toolkit: nothing is created
+ * remotely, there is only a key to validate and two environment variables to
+ * publish.
  *
  * The API key is server-only. It is never exposed through a public variable -
  * a Resend key in the browser bundle lets anyone send mail as your domain.

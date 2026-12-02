@@ -1,7 +1,8 @@
 /**
- * Vercel provider - the hosting target.
+ * Vercel provider - hosts the website (enabled when deployment.provider is
+ * 'vercel'; a project may instead have only a Render backend).
  *
- * Owns three things no other provider does:
+ * Owns:
  *  - the project (created once, reused forever)
  *  - the production URL, resolved BEFORE the build so that Stripe webhooks and
  *    public asset URLs can be configured in the same run
@@ -238,6 +239,16 @@ class VercelProvider implements Provider {
         title: known ? `Reuse Vercel project "${name}"` : `Link or create Vercel project "${name}"`,
         detail: known ? `Project id: ${known}` : 'An existing project with this name is reused.',
       },
+      ...(context.config.deployment.analytics
+        ? [
+            {
+              provider: 'vercel' as const,
+              kind: context.state.vercel?.analyticsEnabled ? ('reuse' as const) : ('update' as const),
+              title: context.state.vercel?.analyticsEnabled ? 'Web Analytics already on' : 'Turn on Web Analytics',
+              detail: 'Visitor and page-view stats in the Vercel dashboard. Set deployment.analytics to false to skip.',
+            },
+          ]
+        : []),
       {
         provider: 'vercel',
         kind: 'update',
@@ -315,6 +326,32 @@ class VercelProvider implements Provider {
         productionUrl: url ?? state.vercel?.productionUrl,
       };
     });
+
+    await this.enableAnalytics(context, client, project.id);
+  }
+
+  /**
+   * Turns on Web Analytics once. Never fails the deploy: analytics is a
+   * nice-to-have, and the dashboard's Enable button does the same thing.
+   */
+  private async enableAnalytics(
+    context: DeploymentContext,
+    client: Awaited<ReturnType<typeof vercelClient>>['client'],
+    projectId: string,
+  ): Promise<void> {
+    if (!context.config.deployment.analytics || context.state.vercel?.analyticsEnabled) return;
+    try {
+      await client.setWebAnalytics(projectId, true);
+      logger.success('Web Analytics turned on');
+      await context.saveState((state) => {
+        state.vercel = { ...state.vercel, analyticsEnabled: true };
+      });
+    } catch (error) {
+      logger.warn(
+        `Couldn't turn on Web Analytics automatically (${error instanceof Error ? error.message : String(error)}). ` +
+          'Turn it on in the Vercel dashboard: your project → Analytics → Enable.',
+      );
+    }
   }
 
   /** Vercel itself contributes only the public site URL. */
@@ -338,7 +375,11 @@ class VercelProvider implements Provider {
   // Environment push + deploy (called by the deployment engine)
   // -------------------------------------------------------------------------
 
-  /** Pushes the merged manifest, replacing values that changed. */
+  /**
+   * Upserts every variable in the merged manifest. `pushed` counts keys that
+   * were new; `unchanged` counts keys that already existed (their values are
+   * still overwritten).
+   */
   async pushEnvironment(
     context: DeploymentContext,
     specs: EnvVarSpec[],
@@ -545,7 +586,7 @@ class VercelProvider implements Provider {
   }
 }
 
-/** Extracts the deployment URL the CLI prints on its last line. */
+/** Extracts the last `*.vercel.app` URL the CLI printed (the deployment URL). */
 export function extractDeploymentUrl(output: string): string | null {
   const matches = output.match(/https:\/\/[^\s]+\.vercel\.app/g);
   if (!matches || matches.length === 0) return null;

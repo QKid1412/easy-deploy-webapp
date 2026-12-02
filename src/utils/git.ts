@@ -147,10 +147,6 @@ export async function gitPush(cwd: string, remote: string, branch: string): Prom
   };
 }
 
-export async function gitCurrentCommit(cwd: string): Promise<string | null> {
-  return runCapture('git', ['rev-parse', 'HEAD'], { cwd });
-}
-
 /** True when a commit author identity is configured (user.name + user.email). */
 export async function hasGitIdentity(cwd: string): Promise<boolean> {
   const name = await runCapture('git', ['config', 'user.name'], { cwd });

@@ -179,13 +179,13 @@ class Logger {
     this.emit(pc.dim(`[debug] ${message}`), 'debug');
   }
 
-  /** Section heading with an underline, e.g. the per-provider deploy blocks. */
+  /** Bold section title after a blank line, e.g. the per-provider deploy blocks. */
   section(title: string): void {
     this.emit('');
     this.emit(pc.bold(title));
   }
 
-  /** Heading with a rule underneath, used by setup screens. */
+  /** Heading with a rule underneath, used at the top of command output. */
   heading(title: string): void {
     this.emit('');
     this.emit(pc.bold(title));

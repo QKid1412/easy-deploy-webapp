@@ -23,7 +23,7 @@ import type {
   SecretStoreBackend,
 } from './types.js';
 
-/** Volatile backend used by tests and by `--dry-run` sandboxes. */
+/** Volatile backend used by tests; nothing is persisted. */
 export class InMemoryBackend implements SecretStoreBackend {
   readonly id = 'memory';
   readonly label = 'In-memory (test only)';

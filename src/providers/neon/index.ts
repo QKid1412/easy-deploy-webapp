@@ -369,7 +369,7 @@ class NeonProvider implements Provider {
       },
     ];
 
-    // Drizzle migrations must not run over the pooler, so expose a direct URL
+    // Migrations must not run over the pooler, so expose a direct URL
     // alongside the pooled one when pooling is enabled.
     if (pooled) {
       const direct = await client.getConnectionUri({

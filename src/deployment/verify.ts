@@ -7,8 +7,6 @@
  * live and the user is better served by an accurate message than by a
  * surprise mutation.
  */
-import { VibeError } from '../utils/errors.js';
-
 export interface VerificationResult {
   url: string;
   reachable: boolean;
@@ -22,9 +20,9 @@ export interface VerificationResult {
 const PROBE_TIMEOUT = 15_000;
 const MAX_ATTEMPTS = 3;
 
-async function probe(url: string, timeout = PROBE_TIMEOUT): Promise<Response> {
+async function probe(url: string): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT);
 
   try {
     return await fetch(url, {
@@ -97,18 +95,4 @@ export async function verifyDeployment(
     durationMs: Date.now() - started,
     message: lastMessage,
   };
-}
-
-/** Throws when the deployment cannot be reached - used by `status --strict`. */
-export function assertHealthy(result: VerificationResult): void {
-  if (result.reachable) return;
-
-  throw new VibeError('Deployment is not responding', {
-    reason: `${result.url} returned: ${result.message}`,
-    fix: [
-      'Open the URL in a browser to see the error page.',
-      'Check the runtime logs in the Vercel dashboard.',
-      'Confirm the environment variables are set: vibe-deploy env',
-    ],
-  });
 }

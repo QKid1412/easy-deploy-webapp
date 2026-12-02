@@ -14,7 +14,7 @@
  * permissions it needs, a validation step, and a way back. The provider's own
  * `authenticate()` still does the actual work - this module only guides.
  */
-import { logger, colors } from '../core/logger.js';
+import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
 import { openUrl } from '../core/browser.js';
@@ -350,5 +350,5 @@ async function celebrate(): Promise<void> {
   blank();
   say('You can now deploy future Vibe Coding projects');
   say('without configuring these services again.');
-  logger.print('');
+  blank();
 }

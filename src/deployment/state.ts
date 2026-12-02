@@ -30,6 +30,8 @@ export interface VercelState {
   productionUrl?: string;
   latestDeploymentId?: string;
   createdByVibeDeploy?: boolean;
+  /** Web Analytics was switched on for the project by vibe-deploy. */
+  analyticsEnabled?: boolean;
 }
 
 export interface NeonState {
@@ -133,9 +135,9 @@ export async function writeState(projectRoot: string, state: ProjectState): Prom
 }
 
 /**
- * Read-modify-write helper. Deployment steps call this after each successful
- * provisioning step so a later failure never loses the ids already created -
- * that is what keeps a retried deploy from duplicating resources.
+ * Read-modify-write helper. The engine persists every `saveState()` through
+ * this, so a later failure never loses the ids already created - that is what
+ * keeps a retried deploy from duplicating resources.
  */
 export async function updateState(
   projectRoot: string,

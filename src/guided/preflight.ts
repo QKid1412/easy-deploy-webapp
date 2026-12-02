@@ -29,6 +29,7 @@ import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { hasCommand, run, runCapture } from '../utils/exec.js';
 import { readText } from '../utils/fs.js';
 import { readGitState } from '../utils/git.js';
+import { inspectAnalytics, manualInstructions } from '../analytics/vercel-analytics.js';
 import { blank, say } from './shared.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -38,7 +39,8 @@ export type FixKind =
   | { kind: 'untrack-env'; files: string[] }
   | { kind: 'gitignore' }
   | { kind: 'enable-github' }
-  | { kind: 'enable-service'; provider: ProviderId };
+  | { kind: 'enable-service'; provider: ProviderId }
+  | { kind: 'add-analytics' };
 
 export interface PreflightCheck {
   group: 'Project' | 'Services' | 'Database' | 'Security' | 'Build';
@@ -135,7 +137,10 @@ async function projectChecks(
   analysis: ProjectAnalysis,
 ): Promise<PreflightCheck[]> {
   const checks: PreflightCheck[] = [];
-  checks.push(
+  const backend = analysis.detection.backend;
+  if (backend) checks.push({ group: 'Project', label: `${backend.label} backend`, status: 'ok', technical: backend.evidence.join(', ') });
+  // A backend-only project has no website framework to look for.
+  if (config.deployment.provider !== 'none') checks.push(
     analysis.frameworkLabel
       ? { group: 'Project', label: analysis.frameworkLabel, status: 'ok' }
       : {
@@ -158,7 +163,7 @@ async function projectChecks(
     });
   }
 
-  if (!config.services.github && !(await hasCommand('vercel'))) {
+  if (config.deployment.provider === 'vercel' && !config.services.github && !(await hasCommand('vercel'))) {
     checks.push({
       group: 'Project',
       label: 'A way to upload your code',
@@ -274,7 +279,7 @@ async function serviceChecks(config: VibeConfig, live: boolean): Promise<Preflig
 
 async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<PreflightCheck[]> {
   if (config.services.database !== 'neon') return [];
-  const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok', detail: undefined }];
+  const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok' }];
 
   if (config.services.orm !== 'drizzle') return checks;
 
@@ -361,7 +366,7 @@ async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): P
       group: 'Security',
       label: 'Production variables configured',
       status: 'warn',
-      detail: `Your app also uses ${analysis.unmanagedEnvVars.length} setting${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} I can't create (${analysis.unmanagedEnvVars.slice(0, 4).join(', ')}${analysis.unmanagedEnvVars.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} won't work until ${analysis.unmanagedEnvVars.length === 1 ? "it's" : "they're"} added in Vercel → Settings → Environment Variables.`,
+      detail: `Your app also uses ${analysis.unmanagedEnvVars.length} setting${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} I can't create (${analysis.unmanagedEnvVars.slice(0, 4).join(', ')}${analysis.unmanagedEnvVars.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} won't work until ${analysis.unmanagedEnvVars.length === 1 ? "it's" : "they're"} added. List ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} under "secrets" in vibe.config.ts and I'll ask for the value${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} on the next deploy.`,
     });
   } else {
     checks.push({ group: 'Security', label: 'Production variables configured', status: 'ok' });
@@ -369,22 +374,75 @@ async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): P
   return checks;
 }
 
-function buildChecks(analysis: ProjectAnalysis): PreflightCheck[] {
+function websiteBuildCheck(analysis: ProjectAnalysis): PreflightCheck {
   const scripts = analysis.detection.packageJson?.scripts ?? {};
   if (scripts.build) {
-    return [{ group: 'Build', label: 'Build script found', status: 'ok', technical: scripts.build }];
+    return { group: 'Build', label: 'Build script found', status: 'ok', technical: scripts.build };
   }
   if (!analysis.detection.packageJson) {
-    return [{ group: 'Build', label: 'Static site (no build needed)', status: 'ok' }];
+    return { group: 'Build', label: 'Static site (no build needed)', status: 'ok' };
   }
-  return [
-    {
-      group: 'Build',
-      label: 'Build script',
-      status: 'warn',
-      detail: 'package.json has no "build" script - Vercel will use its default for your framework.',
-    },
-  ];
+  return {
+    group: 'Build',
+    label: 'Build script',
+    status: 'warn',
+    detail: 'package.json has no "build" script - Vercel will use its default for your framework.',
+  };
+}
+
+async function backendBuildCheck(projectRoot: string, config: VibeConfig): Promise<PreflightCheck | null> {
+  const render = config.backend?.render;
+  if (!render) return null;
+  if (render.runtime === 'docker') {
+    const dockerfile = join(projectRoot, render.rootDirectory, render.dockerfilePath ?? 'Dockerfile');
+    return (await readText(dockerfile)) !== null
+      ? {
+          group: 'Build',
+          label: 'Dockerfile found (built on Render)',
+          status: 'ok',
+          technical: render.dockerCommand ?? 'image CMD',
+        }
+      : {
+          group: 'Build',
+          label: 'Dockerfile',
+          status: 'fail',
+          detail: `There is no Dockerfile at ${[render.rootDirectory, render.dockerfilePath ?? 'Dockerfile'].filter(Boolean).join('/')}.`,
+        };
+  }
+  return {
+    group: 'Build',
+    label: 'Backend build and start commands',
+    status: 'ok',
+    technical: `${render.buildCommand} → ${render.startCommand}`,
+  };
+}
+
+/** Web Analytics is on but the code does not load it: nothing would be counted. */
+async function analyticsCheck(projectRoot: string, config: VibeConfig): Promise<PreflightCheck | null> {
+  if (config.deployment.provider !== 'vercel' || !config.deployment.analytics) return null;
+  const status = await inspectAnalytics(projectRoot, config);
+  if (status.wired) return { group: 'Build', label: 'Vercel Analytics', status: 'ok' };
+  return {
+    group: 'Build',
+    label: 'Vercel Analytics not added to your app yet',
+    status: 'warn',
+    detail: status.target
+      ? 'Analytics is on, but your app needs a small addition to count visits. I can add it for you.'
+      : `Analytics is on, but your app needs a small addition to count visits. ${manualInstructions(status.packageManager).join(' ')}`,
+    technical: status.target ? `${status.target.kind}: ${status.target.file}` : undefined,
+    fix: status.target ? { kind: 'add-analytics' } : undefined,
+    fixLabel: status.target ? '✓ Add Vercel Analytics for me' : undefined,
+  };
+}
+
+async function buildChecks(projectRoot: string, config: VibeConfig, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
+  const checks: PreflightCheck[] = [];
+  if (config.deployment.provider === 'vercel') checks.push(websiteBuildCheck(analysis));
+  const backend = await backendBuildCheck(projectRoot, config);
+  if (backend) checks.push(backend);
+  const analytics = await analyticsCheck(projectRoot, config);
+  if (analytics) checks.push(analytics);
+  return checks;
 }
 
 /** Runs every check. Read-only apart from the network calls in validate(). */
@@ -400,7 +458,7 @@ export async function runPreflight(
     ...unmetNeeds(config, analysis),
     ...(await databaseChecks(projectRoot, config)),
     ...(await securityChecks(projectRoot, analysis)),
-    ...buildChecks(analysis),
+    ...(await buildChecks(projectRoot, config, analysis)),
   ];
   const blockers = checks.filter((check) => check.status === 'fail');
   const warnings = checks.filter((check) => check.status === 'warn');
@@ -431,7 +489,10 @@ export function renderPreflight(report: PreflightReport): void {
   else say(`${report.blockers.length} thing${report.blockers.length === 1 ? '' : 's'} need${report.blockers.length === 1 ? 's' : ''} fixing first.`);
 }
 
-/** Applies a non-interactive fix. Connect fixes are handled by the caller. */
+/**
+ * Applies a fix that needs no questions (gitignore, untrack-env). The caller
+ * handles the interactive ones (connect, enable-*, add-analytics).
+ */
 export async function applyFix(projectRoot: string, fix: FixKind): Promise<boolean> {
   switch (fix.kind) {
     case 'gitignore':

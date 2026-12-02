@@ -18,13 +18,7 @@
  * Tier 2 is honest obfuscation-plus, not a vault. `vibe-deploy doctor` warns
  * when it is in use, and SECURITY.md documents the trade-off.
  */
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  scryptSync,
-  timingSafeEqual,
-} from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { hostname, userInfo } from 'node:os';
 import { encryptedStorePath, machineKeyPath } from '../../core/paths.js';
 import { ensureDir, pathExists, readJson, writeSecureText } from '../../utils/fs.js';
@@ -163,11 +157,6 @@ export class EncryptedFileBackend implements SecretStoreBackend {
     if (!(key in file.entries)) return;
     delete file.entries[key];
     await this.saveFile(file);
-  }
-
-  /** Constant-time comparison helper exposed for tests. */
-  static equal(a: Buffer, b: Buffer): boolean {
-    return a.length === b.length && timingSafeEqual(a, b);
   }
 }
 

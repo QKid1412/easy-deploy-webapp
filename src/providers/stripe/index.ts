@@ -7,7 +7,7 @@
  *    catalogue entry is found again instead of being duplicated;
  *  - webhook endpoints are looked up by URL before anything is created;
  *  - the webhook signing secret (which Stripe reveals only once) is kept in
- *    the OS keychain so a repeat deploy can reuse the existing endpoint.
+ *    the credential store so a repeat deploy can reuse the existing endpoint.
  */
 import type Stripe from 'stripe';
 import type { StripeProduct, VibeConfig } from '../../config/schema.js';
@@ -310,12 +310,12 @@ class StripeProvider implements Provider {
     const priceIds: Record<string, string> = { ...(stateForEnvironment.priceIds ?? {}) };
 
     for (const product of products) {
-      let productId = productIds[product.key];
+      let productId: string | undefined = productIds[product.key];
 
       // Confirm the recorded product still exists before trusting it.
       if (productId) {
         const existing = await stripe.products.retrieve(productId).catch(() => null);
-        if (!existing || existing.deleted) productId = undefined as unknown as string;
+        if (!existing || existing.deleted) productId = undefined;
       }
 
       if (!productId) {
@@ -399,9 +399,14 @@ class StripeProvider implements Provider {
     const settings = context.config.payments?.stripe;
     if (!settings) return;
 
-    const base = context.deploymentUrl ?? context.state.vercel?.productionUrl;
+    // With no website the webhook goes to the backend; its address is only
+    // known once the Render service exists, so its first deploy skips this.
+    const base =
+      context.config.deployment.provider === 'none'
+        ? (context.backendUrl ?? context.state.render?.url)
+        : (context.deploymentUrl ?? context.state.vercel?.productionUrl);
     if (!base) {
-      logger.warn('Deployment URL is not known yet - skipping webhook configuration this run.');
+      logger.warn('Deployment URL is not known yet - skipping webhook configuration this run; the next deploy sets it up.');
       return;
     }
 

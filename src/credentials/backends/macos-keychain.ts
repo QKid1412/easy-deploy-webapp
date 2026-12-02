@@ -5,7 +5,7 @@
  * `npm install` stays fast and works on every Node version.
  *
  * Secrets are stored as generic passwords under the service name
- * "vibe-deploy" with the provider id as the account.
+ * "vibe-deploy" with the store key (e.g. "provider:github") as the account.
  */
 import { run, hasCommand } from '../../utils/exec.js';
 import type { SecretStoreBackend } from '../types.js';

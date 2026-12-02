@@ -1,21 +1,21 @@
 /**
  * The deployment engine.
  *
- * Runs the 18-step pipeline described in the README, in an order chosen so
- * that every step's inputs already exist:
+ * Stages run in an order chosen so that every stage's inputs already exist
+ * (see `deploymentSteps()`):
  *
- *   config -> credentials -> git -> GitHub -> Vercel (URL!) -> Neon -> Stripe
- *   -> R2 -> Resend -> env manifest -> env push -> migrations -> build
- *   -> deploy -> verify
+ *   check (config, privacy gate, credentials)
+ *   -> provision each enabled provider, in registry order
+ *   -> environment (one manifest per deployed app, backend first)
+ *   -> migrations -> deploy (backend, then website) -> verify
  *
  * Failures are reported with the provider's own message plus a fix, and the
  * engine records every resource id it creates as it goes, so a retry reuses
  * them rather than creating duplicates.
  *
- * Progress is reported through `onProgress` as coarse steps (see
- * `deploymentSteps()`), which is what the beginner-mode installer view draws.
- * The step outcome is also persisted as `state.lastAttempt` so a recovery
- * wizard can explain exactly what already succeeded.
+ * Stage progress goes to `onProgress` (what the beginner-mode progress view
+ * draws) and is persisted as `state.lastAttempt` so the recovery wizard can
+ * explain exactly what already succeeded.
  */
 import { loadConfig, requireConfig } from '../config/load.js';
 import { logger, colors } from '../core/logger.js';
@@ -58,7 +58,7 @@ export interface DeployOptions {
   dryRun: boolean;
   assumeYes: boolean;
   force: boolean;
-  /** Skip the build+deploy steps, only provision and push env vars. */
+  /** Stop after provisioning, env push and migrations: no build, deploy or verify. */
   provisionOnly?: boolean;
   /** Receives a coarse event as each pipeline stage starts and ends. */
   onProgress?: (event: ProgressEvent) => void;
@@ -247,7 +247,7 @@ async function runStages(
 ): Promise<DeployResult> {
   ui.banner(`Deploying ${config.projectName}`);
 
-  // --- 1. Configuration ----------------------------------------------------
+  // --- Check: configuration -----------------------------------------------
   tracker.start('check');
   const issues = validateConsistency(config);
   if (issues.length > 0) {
@@ -270,7 +270,7 @@ async function runStages(
     }
   }
 
-  // --- 2. Credentials ------------------------------------------------------
+  // --- Check: credentials -------------------------------------------------
   const providers = enabledProviders(config);
   const configured = new Set(await listConfiguredProviders());
   const missing = providers.filter((provider) => !configured.has(provider.id));
@@ -319,7 +319,7 @@ async function runStages(
   await tracker.begin();
   await tracker.done('check');
 
-  // --- 3-10. Provision each provider --------------------------------------
+  // --- Provision each provider --------------------------------------------
   for (const provider of providers) {
     logger.section(provider.title);
     tracker.start(provider.id);
@@ -331,7 +331,7 @@ async function runStages(
     await tracker.done(provider.id);
   }
 
-  // --- 11. Environment manifests -------------------------------------------
+  // --- Environment manifests ----------------------------------------------
   // One manifest per deployed app. The backend is built and pushed first:
   // creating a Render service needs its environment, and its URL is what the
   // website's settings may reference ({{backend.url}}).
@@ -361,12 +361,12 @@ async function runStages(
     const preview = buildManifest('web', contributed, secrets, config.env?.public ?? {}, context, {
       backend: context.backendUrl ?? 'https://backend.pending.invalid',
     });
-    validateManifest(preview, 'website', [], true);
+    validateManifest(preview, 'website', true);
   }
 
   if (backend) {
     backendManifest = buildManifest('backend', contributed, secrets, config.env?.backend ?? {}, context);
-    validateManifest(backendManifest, 'backend', []);
+    validateManifest(backendManifest, 'backend');
     const pushed = await backend.pushEnvironment(context, backendManifest.entries());
     pushedTotal += backendManifest.size();
     logger.success(`Backend settings configured (${pushed.pushed} new, ${pushed.unchanged} updated)`);
@@ -375,7 +375,7 @@ async function runStages(
   let webManifest: EnvManifest | null = null;
   if (web) {
     webManifest = buildManifest('web', contributed, secrets, config.env?.public ?? {}, context);
-    validateManifest(webManifest, 'website', []);
+    validateManifest(webManifest, 'website');
     const pushed = await web.pushEnvironment(context, webManifest.entries());
     pushedTotal += webManifest.size();
     logger.success(`Website settings configured (${pushed.pushed} new, ${pushed.unchanged} updated)`);
@@ -395,7 +395,7 @@ async function runStages(
   }
   await tracker.done('environment', `${pushedTotal} settings`);
 
-  // --- 14. Migrations ------------------------------------------------------
+  // --- Migrations ---------------------------------------------------------
   let migrationStatus: string | undefined;
 
   if (config.services.orm === 'drizzle') {
@@ -455,7 +455,7 @@ async function runStages(
     };
   }
 
-  // --- 15-16. Build + deploy ----------------------------------------------
+  // --- Build + deploy -----------------------------------------------------
   // The backend goes first so the website never goes live talking to an API
   // that is not there yet.
   tracker.start('deploy');
@@ -492,7 +492,7 @@ async function runStages(
   const mainUrl = (webUrl ?? backendUrl) as string;
   await tracker.done('deploy', mainUrl);
 
-  // --- 17. Verify ----------------------------------------------------------
+  // --- Verify -------------------------------------------------------------
   tracker.start('verify');
   for (const provider of providers) {
     if (provider.postDeploy) {
@@ -519,7 +519,7 @@ async function runStages(
   }
   await tracker.done('verify', healthy ? 'responding' : 'unverified', !healthy);
 
-  // --- 18. Print the URLs --------------------------------------------------
+  // --- Print the URLs -----------------------------------------------------
   logger.print('');
   logger.rule();
   logger.print('');
@@ -597,8 +597,11 @@ function buildManifest(
   urls: { web?: string; backend?: string } = {},
 ): EnvManifest {
   const manifest = new EnvManifest();
+  // A variable that names no app goes to the website - or, when there is no
+  // website (a backend-only project), to the backend, so it is never dropped.
+  const fallback = context.config.deployment.provider === 'none' ? 'backend' : 'web';
   const routed = (spec: EnvVarSpec) => {
-    const target = spec.app ?? 'web';
+    const target = spec.app ?? fallback;
     return target === 'both' || target === app;
   };
   manifest.addMany(contributed.filter(routed));
@@ -616,9 +619,12 @@ function buildManifest(
   return manifest;
 }
 
-/** Stops the deploy on manifest errors (e.g. a secret in a NEXT_PUBLIC_ variable). */
-function validateManifest(manifest: EnvManifest, label: string, required: string[], quiet = false): void {
-  const issues = manifest.validate(required);
+/**
+ * Stops the deploy on manifest errors (e.g. a secret in a NEXT_PUBLIC_ variable).
+ * Required keys are checked across both manifests by the caller instead.
+ */
+function validateManifest(manifest: EnvManifest, label: string, quiet = false): void {
+  const issues = manifest.validate();
   for (const issue of issues.filter((candidate) => !quiet && candidate.level === 'warning')) {
     logger.warn(`${issue.key}: ${issue.message}`);
   }

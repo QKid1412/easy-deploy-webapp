@@ -4,11 +4,7 @@
 import { logger, colors } from '../core/logger.js';
 import { isAdvanced } from '../core/mode.js';
 import * as ui from '../core/ui.js';
-import type { ProviderId } from '../credentials/types.js';
 import type { FriendlyError } from '../guide/friendly-errors.js';
-import { PROVIDER_GUIDES, capabilityFor } from '../guide/catalog.js';
-
-export const BACK = '__back__' as const;
 
 export function say(...lines: string[]): void {
   for (const line of lines) logger.print(line);
@@ -36,22 +32,6 @@ export function caution(text: string): void {
 
 export function rule(): void {
   logger.print(colors.dim('─'.repeat(40)));
-}
-
-/** "🗄️ Database" style title for a provider step. */
-export function providerTitle(id: ProviderId): string {
-  const guide = PROVIDER_GUIDES[id];
-  return `${guide.emoji} ${guide.name}`;
-}
-
-/** Friendly name of what a provider does for the app, e.g. "File storage". */
-export function capabilityName(id: ProviderId): string {
-  return capabilityFor(id).name;
-}
-
-/** Only printed in Advanced Mode (ids, keys' names, raw values...). */
-export function technical(line: string): void {
-  if (isAdvanced()) logger.print(colors.dim(line));
 }
 
 /** Prints a friendly error in the standard ❌ / explanation / changes shape. */

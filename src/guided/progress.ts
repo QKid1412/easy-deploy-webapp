@@ -116,13 +116,14 @@ export class ProgressView {
   }
 
   /** Final summary line after the view is finished. */
-  end(): void {
+  /** After a failure the recovery screen offers the details instead. */
+  end(succeeded: boolean): void {
     if (!this.live) {
       logger.render('');
       logger.render(`${this.bar()} ${this.percent()}%`);
     }
     logger.render('');
-    if (!isAdvanced()) {
+    if (succeeded && !isAdvanced()) {
       logger.render(colors.dim('Detailed logs are saved - choose "View detailed logs" to see them.'));
     }
   }

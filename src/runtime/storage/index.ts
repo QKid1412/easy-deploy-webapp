@@ -68,7 +68,7 @@ export interface SignedUrlOptions {
 
 /**
  * The contract application code depends on.
- * Any object store that can do these four things can back the application.
+ * Any object store that can do these things can back the application.
  */
 export interface StorageProvider {
   readonly name: string;
@@ -129,7 +129,7 @@ export class S3CompatibleStorage implements StorageProvider {
     return {
       key: input.key,
       contentType: input.contentType,
-      size: typeof input.body === 'string' ? Buffer.byteLength(input.body) : byteLength(input.body),
+      size: byteLength(input.body),
       url: this.publicUrl(input.key) ?? undefined,
       etag: response.ETag,
     };

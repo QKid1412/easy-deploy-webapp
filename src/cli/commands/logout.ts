@@ -2,8 +2,8 @@
  * `vibe-deploy logout` - removes stored credentials.
  *
  * Deleting credentials is irreversible (the secrets are not recoverable from
- * anywhere else), so the confirmation is always shown, and `--yes` alone is
- * not enough: removing everything requires `--all` to be explicit.
+ * anywhere else), so removal needs a typed confirmation or `--force`; `--yes`
+ * alone is not enough. Removing everything without the menu requires `--all`.
  */
 import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';

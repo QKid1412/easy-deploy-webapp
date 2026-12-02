@@ -136,13 +136,14 @@ async function ask(question: Question, analysis: ProjectAnalysis, preset: boolea
   let chosen = answer === 'yes';
   if (answer === 'idk') {
     chosen = detected;
+    const topic = question.title.split(' ').slice(1).join(' ').toLowerCase();
     blank();
     if (question.need === 'code') {
       say("✓ I'll keep a copy on GitHub - it's free and makes updates automatic.");
     } else if (detected) {
-      say(`✓ I found ${question.title.split(' ').slice(1).join(' ').toLowerCase()} code in your app, so I'll set it up.`);
+      say(`✓ I found ${topic} code in your app, so I'll set it up.`);
     } else {
-      say(`✓ I didn't find any ${question.title.split(' ').slice(1).join(' ').toLowerCase()} code, so I'll leave it off.`);
+      say(`✓ I didn't find any ${topic} code, so I'll leave it off.`);
       say(colors.dim('  You can turn it on later from "⚙️ Configure this project".'));
     }
   }
@@ -183,6 +184,34 @@ export async function askServices(
     storage: answers.storage ? 'r2' : 'none',
     email: answers.email ? 'resend' : 'none',
   };
+}
+
+/** "📈 Visitor stats" - Vercel Web Analytics, recommended (on by default). */
+export async function askAnalytics(preset = true): Promise<boolean> {
+  blank();
+  say(colors.dim('━'.repeat(40)));
+  say(colors.bold('📈 Visitor stats'));
+  blank();
+  say('Would you like to see how many people visit your site,');
+  say('and which pages they look at?');
+  blank();
+  say(colors.dim('Uses Vercel Web Analytics; the stats appear in your Vercel dashboard.'));
+  say(colors.dim('━'.repeat(40)));
+
+  const answer = await ui.select<'yes' | 'no'>({
+    message: 'Turn on visitor stats?',
+    options: [
+      { value: 'yes', label: 'Yes', hint: 'Recommended' },
+      { value: 'no', label: 'No' },
+    ],
+    initialValue: preset ? 'yes' : 'no',
+    fallback: preset ? 'yes' : 'no',
+  });
+  if (answer === 'yes') {
+    blank();
+    say("✓ I'll turn on Vercel Web Analytics and add it to your app.");
+  }
+  return answer === 'yes';
 }
 
 /**
@@ -252,6 +281,8 @@ export interface WriteOptions {
   advancedSettings?: boolean;
   current?: VibeConfig;
   products?: StripeProduct[] | null;
+  /** Vercel Web Analytics; unset keeps the current setting (default on). */
+  analytics?: boolean;
 }
 
 /** Builds and writes vibe.config.ts for a service selection. */
@@ -264,6 +295,7 @@ export async function saveProjectConfig(
   const config = await buildConfig(projectRoot, analysis.detection, services, {
     interactive: options.advancedSettings ?? false,
     current: options.current,
+    analytics: options.analytics,
   });
 
   if (options.products && options.products.length > 0 && config.payments) {
@@ -309,6 +341,12 @@ export async function customize(
     services = await askServices(analysis, current?.services ?? analysis.services);
   }
 
+  // The technical wizard asks about analytics itself.
+  const analytics =
+    how === 'questions' && (current?.deployment.provider ?? analysis.detection.hosting) === 'vercel'
+      ? await askAnalytics(current?.deployment.analytics ?? true)
+      : undefined;
+
   let products: StripeProduct[] | null = null;
   const hasProducts = (current?.payments?.stripe.products.length ?? 0) > 0;
   if (services.payments === 'stripe' && analysis.sellsProducts && !hasProducts) {
@@ -319,6 +357,7 @@ export async function customize(
     advancedSettings: how === 'advanced',
     current,
     products,
+    analytics,
   });
 }
 

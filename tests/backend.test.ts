@@ -95,6 +95,13 @@ describe('backend + secrets config', () => {
     const webSecretNoWeb = config({ deployment: { provider: 'none' }, secrets: [{ key: 'A_KEY', app: 'web' }], env: {} });
     expect(validateConsistency(webSecretNoWeb).map((issue) => issue.path)).toContain('secrets.A_KEY');
 
+    const base = config().backend!.render;
+    const freeWithPreDeploy = config({ backend: { render: { ...base, plan: 'free' } } });
+    expect(validateConsistency(freeWithPreDeploy).map((issue) => issue.path)).toEqual(['backend.render.preDeployCommand']);
+    const freeWithDisk = config({ backend: { render: { ...base, plan: 'free', preDeployCommand: undefined, disk: { mountPath: '/data' } } } });
+    expect(validateConsistency(freeWithDisk).map((issue) => issue.path)).toEqual(['backend.render.disk']);
+    expect(validateConsistency(config())).toEqual([]);
+
     const badPlaceholder = config({ env: { public: { NEXT_PUBLIC_X: '{{api.url}}' } } });
     expect(validateConsistency(badPlaceholder)[0].message).toMatch(/Unknown placeholder/);
   });
@@ -361,7 +368,6 @@ describe('deploying a website and a backend', () => {
     await expect(deploy({ projectRoot: root, target: 'production', dryRun: false, assumeYes: true, force: false, verify: VERIFY })).rejects.toThrow(
       /validation failed/,
     );
-    // Nothing was pushed anywhere.
     expect(world.calls.filter((call) => call.endsWith('.env') || call === 'render.create')).toEqual([]);
   });
 
@@ -383,6 +389,39 @@ describe('deploying a website and a backend', () => {
     expect(world.calls).toEqual(['github.provision', 'render.provision', 'render.create', 'render.deploy']);
     expect(world.env.backend).toEqual({ ADMIN_API_KEY: 'admin-key-value-123', ADMIN_COOKIE_SECURE: 'true' });
     expect(result.url).toBe(API_URL);
+  });
+
+  it('sends provider settings to the backend when there is no website', async () => {
+    const world: World = { calls: [], env: { web: {}, backend: {} }, renderExists: false };
+    // Stripe-like: contributes a variable without saying which app it is for.
+    const payments: Provider = {
+      id: 'stripe',
+      title: 'stripe',
+      category: 'payments',
+      docsUrl: 'https://example.com',
+      summary: 'stripe',
+      isEnabled: (cfg) => cfg.services.payments === 'stripe',
+      authenticate: async () => undefined,
+      validate: async () => ({ ok: true, checks: [], warnings: [] }),
+      plan: async () => [],
+      provision: async () => undefined,
+      configureEnvironment: async (): Promise<EnvVarSpec[]> => [
+        { key: 'STRIPE_SECRET_KEY', value: 'sk_test_routing', targets: ['production'], sensitive: true, source: 'stripe' },
+      ],
+    };
+    useProviders([...fakes(world), payments]);
+    await connectAll();
+    await saveCredentials('stripe', { apiKey: 'x' } as never);
+    const root = await project({
+      projectName: 'pyshop',
+      deployment: { provider: 'none' },
+      services: { github: true, payments: 'stripe' },
+      payments: { stripe: {} },
+      backend: { render: { runtime: 'python', buildCommand: 'b', startCommand: 's' } },
+    });
+
+    await deploy({ projectRoot: root, target: 'production', dryRun: false, assumeYes: true, force: false, verify: VERIFY });
+    expect(world.env.backend.STRIPE_SECRET_KEY).toBe('sk_test_routing');
   });
 });
 

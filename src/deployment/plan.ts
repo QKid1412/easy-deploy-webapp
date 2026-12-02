@@ -1,9 +1,8 @@
 /**
  * Deployment planning.
  *
- * `plan()` is what `--dry-run` prints and what the engine follows. Building it
- * performs read-only calls only: no resource is created, and no credential is
- * written, while a plan is produced.
+ * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
+ * only: no resource is created and no credential is written.
  */
 import type { VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
@@ -12,6 +11,7 @@ import type { DeploymentContext, PlannedAction } from '../providers/types.js';
 import { detectDrizzle } from '../migrations/drizzle.js';
 import { hasCommand } from '../utils/exec.js';
 import { readGitState } from '../utils/git.js';
+import { ANALYTICS_DOCS, ANALYTICS_PACKAGE, inspectAnalytics } from '../analytics/vercel-analytics.js';
 
 export interface PlanService {
   id: string;
@@ -54,7 +54,7 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     }
   }
 
-  // Environment + migrations + build are engine-level concerns, not provider
+  // The environment and migrations are engine-level concerns, not provider
   // ones, so they are appended here rather than owned by a single provider.
   actions.push({
     provider: 'core',
@@ -82,6 +82,18 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
         title: 'Generate and apply database migrations',
         detail: 'Destructive statements stop the deploy and ask for confirmation.',
       });
+    }
+  }
+
+  if (config.deployment.provider === 'vercel' && config.deployment.analytics) {
+    const analytics = await inspectAnalytics(context.projectRoot, config);
+    if (!analytics.wired) {
+      warnings.push(
+        `Web Analytics is on, but the app does not load ${ANALYTICS_PACKAGE}, so no visits will be counted. ` +
+          (analytics.target
+            ? 'Run `vibe-deploy` and choose "Add Vercel Analytics for me" in the final check, or add it by hand.'
+            : `Add it by hand: ${ANALYTICS_DOCS}`),
+      );
     }
   }
 
@@ -117,19 +129,32 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
   };
 }
 
-function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] {
+/**
+ * The numbered summary. It must describe the same hosts the detailed plan
+ * does: Vercel steps only when there is a website, Render steps only when
+ * there is a backend - in the order the engine runs them (the backend is
+ * deployed before the website).
+ */
+export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] {
   const steps: string[] = [];
+  const website = config.deployment.provider === 'vercel';
+  const backend = config.backend?.render;
 
   if (config.services.github) steps.push('Link/create GitHub repository');
-  steps.push('Link/create Vercel project');
+  if (website) steps.push('Link/create Vercel project');
+  if (website && config.deployment.analytics) steps.push('Enable Vercel Web Analytics');
+  if (backend) steps.push('Link/create Render backend service');
   if (config.services.database === 'neon') steps.push('Create/reuse Neon database');
   if (config.services.payments === 'stripe') steps.push('Configure Stripe');
   if (config.services.storage === 'r2') steps.push('Configure R2 bucket');
   if (config.services.email === 'resend') steps.push('Configure Resend');
   steps.push('Configure environment variables');
   if (config.services.orm === 'drizzle') steps.push('Run database migrations');
-  steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');
-  steps.push('Deploy');
+  if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);
+  if (website) {
+    steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');
+    steps.push('Deploy');
+  }
   steps.push('Verify deployment');
 
   return steps;
@@ -145,7 +170,11 @@ export function renderPlan(plan: DeploymentPlan): void {
 
   logger.print('');
   logger.print(colors.dim('Deployment:'));
-  logger.print(`  ${capitalise(plan.deploymentProvider)} (${plan.target})`);
+  const hosts = [
+    plan.deploymentProvider === 'none' ? null : `${capitalise(plan.deploymentProvider)} website`,
+    plan.services.some((service) => service.id === 'render') ? 'Render backend' : null,
+  ].filter(Boolean);
+  logger.print(`  ${hosts.length > 0 ? hosts.join(' + ') : 'Nothing to host'} (${plan.target})`);
 
   logger.print('');
   logger.print(colors.dim('Services:'));

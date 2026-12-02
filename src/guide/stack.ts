@@ -2,8 +2,8 @@
  * The Vibe Deploy Default Stack.
  *
  * One opinionated answer for every architecture question, so a beginner can
- * pick "✨ Use Vibe Deploy defaults" (or "❓ I don't know — choose for me")
- * and end up with a stack that suits a normal SaaS.
+ * pick "✨ Use Vibe Deploy defaults" and end up with a stack that suits a
+ * normal SaaS.
  */
 import type { VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
@@ -37,15 +37,18 @@ export function renderDefaultStack(): void {
   logger.print(colors.bold('Vibe Deploy Default Stack'));
   logger.print('');
   for (const entry of DEFAULT_STACK) {
-    logger.print(`${colors.dim(entry.role)}`);
+    logger.print(colors.dim(entry.role));
     logger.print(`  ${colors.cyan('→')} ${entry.choice}`);
   }
   logger.print('');
 }
 
-/** Human list of the services a selection turns on, e.g. for a summary. */
-export function serviceNames(services: VibeConfig['services']): string[] {
-  const names = ['Vercel'];
+/** Human list of the services a project uses, e.g. for a summary. */
+export function serviceNames(config: VibeConfig): string[] {
+  const { services } = config;
+  const names: string[] = [];
+  if (config.deployment.provider === 'vercel') names.push('Vercel');
+  if (config.backend) names.push('Render');
   if (services.github) names.push('GitHub');
   if (services.database === 'neon') names.push('Neon PostgreSQL');
   if (services.orm === 'drizzle') names.push('Drizzle');

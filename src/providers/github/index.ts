@@ -5,15 +5,14 @@
  *  - authenticate via the `gh` CLI or a Personal Access Token
  *  - detect the repository the project is already connected to
  *  - create a repository only when one is genuinely missing
- *  - push the initial commit so Vercel has something to build
+ *  - commit and push the current branch so Vercel / Render have something to build
  *
  * Explicitly NOT done: renaming, deleting, or re-pointing an existing remote.
  */
-import { join } from 'node:path';
 import type { VibeConfig } from '../../config/schema.js';
 import { saveCredentials, getCredentials } from '../../credentials/manager.js';
 import type { GitHubCredentials } from '../../credentials/types.js';
-import { logger, colors } from '../../core/logger.js';
+import { logger } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { VibeError } from '../../utils/errors.js';
 import { registerSecret } from '../../utils/mask.js';
@@ -475,16 +474,8 @@ class GitHubProvider implements Provider {
   }
 
   async configureEnvironment(): Promise<EnvVarSpec[]> {
-    // GitHub contributes no runtime environment variables.
     return [];
   }
 }
 
 export const githubProvider: Provider = new GitHubProvider();
-
-/** Path helper used by the doctor command. */
-export function gitignorePath(projectRoot: string): string {
-  return join(projectRoot, '.gitignore');
-}
-
-export { colors };

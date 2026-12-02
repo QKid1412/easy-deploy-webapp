@@ -15,6 +15,8 @@ import { resolveRepositoryTarget } from '../src/providers/github/index.js';
 import { webhookSecretKey } from '../src/providers/stripe/index.js';
 import { bucketName, neonProjectName, vercelProjectName, repoName } from '../src/utils/slug.js';
 import { parseGitHubRemote } from '../src/utils/git.js';
+import { writeText } from '../src/utils/fs.js';
+import { projectStatePath } from '../src/core/paths.js';
 import { makeConfig, makeTempDir, removeDir } from './helpers.js';
 
 const created: string[] = [];
@@ -176,9 +178,6 @@ describe('project state', () => {
 
   it('tolerates a corrupted state file', async () => {
     const dir = await tempProject();
-    const { writeText } = await import('../src/utils/fs.js');
-    const { projectStatePath } = await import('../src/core/paths.js');
-
     await writeText(projectStatePath(dir), 'not json');
     expect(await readState(dir)).toEqual({ version: 1 });
   });

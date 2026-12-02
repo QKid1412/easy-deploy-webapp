@@ -15,8 +15,6 @@ import { registerSecret } from '../../utils/mask.js';
 import { requireCredentials } from '../../credentials/manager.js';
 import type { GitHubCredentials } from '../../credentials/types.js';
 
-export const GH_TOKEN_DOCS = 'https://github.com/settings/tokens';
-
 /** True when the `gh` CLI is installed. */
 export async function hasGhCli(): Promise<boolean> {
   return hasCommand('gh');

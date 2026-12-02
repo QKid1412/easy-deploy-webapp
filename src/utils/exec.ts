@@ -17,7 +17,7 @@ export interface RunOptions {
   stdio?: 'pipe' | 'inherit';
   /** Milliseconds before the child is killed. Default: 10 minutes. */
   timeout?: number;
-  /** Extra values registered for masking before any output is captured. */
+  /** Written to the child's stdin - the way to pass a secret off the command line. */
   input?: string;
 }
 
@@ -146,7 +146,7 @@ function buildInvocation(command: string, args: string[]): Invocation {
     return { command, args, verbatim: false };
   }
 
-  const line = [escapeForCmd(command, true), ...args.map((arg) => escapeForCmd(arg, true))].join(' ');
+  const line = [escapeForCmd(command), ...args.map((arg) => escapeForCmd(arg))].join(' ');
 
   return {
     command: process.env.ComSpec ?? process.env.COMSPEC ?? 'cmd.exe',
@@ -158,7 +158,7 @@ function buildInvocation(command: string, args: string[]): Invocation {
 
 const CMD_META = /[><|&^!()%]/g;
 
-function escapeForCmd(value: string, doubleEscape: boolean): string {
+function escapeForCmd(value: string): string {
   // 1. Quote for CommandLineToArgvW: double any backslashes preceding a quote
   //    (and at the end), then escape the quote itself.
   let escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
@@ -167,7 +167,7 @@ function escapeForCmd(value: string, doubleEscape: boolean): string {
   // 2. Escape cmd.exe metacharacters. Batch files re-parse their arguments,
   //    so they need a second round.
   escaped = escaped.replace(CMD_META, '^$&');
-  if (doubleEscape) escaped = escaped.replace(CMD_META, '^$&');
+  escaped = escaped.replace(CMD_META, '^$&');
 
   return escaped;
 }
@@ -208,11 +208,6 @@ export async function which(command: string): Promise<string | null> {
 /** True when the executable exists on PATH. */
 export async function hasCommand(command: string): Promise<boolean> {
   return (await which(command)) !== null;
-}
-
-/** Clears the `which` cache (tests). */
-export function clearWhichCache(): void {
-  whichCache.clear();
 }
 
 /** Reads `<command> --version` and returns the first version-looking token. */

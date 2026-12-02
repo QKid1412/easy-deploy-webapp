@@ -130,7 +130,7 @@ function envFor(id: ProviderId): Array<{ key: string; value: string }> {
   }
 }
 
-/** Reads/writes the state slot where the real provider keeps its resource id. */
+/** Reads the state slot where the real provider keeps its resource id. */
 function existingId(id: ProviderId, context: DeploymentContext): string | undefined {
   switch (id) {
     case 'github':
@@ -249,7 +249,6 @@ export const fakeVerify = async (): Promise<VerificationResult> => ({
 
 export interface Journey {
   project: string;
-  home: string;
   world: FakeWorld;
   prompts: PromptRecord[];
   opened: string[];
@@ -349,7 +348,6 @@ export async function startJourney(options: JourneyOptions = {}): Promise<Journe
 
   return {
     project,
-    home,
     world,
     prompts,
     opened,
@@ -390,6 +388,7 @@ export const SAAS_FILES: Record<string, string> = {
         stripe: '17.0.0',
         '@aws-sdk/client-s3': '3.700.0',
         resend: '4.0.0',
+        '@vercel/analytics': '1.5.0',
       },
       devDependencies: { typescript: '5.7.0', 'drizzle-kit': '0.30.0' },
     },
@@ -401,6 +400,21 @@ export const SAAS_FILES: Record<string, string> = {
   'drizzle/0000_init.sql': 'CREATE TABLE "notes" ("id" serial PRIMARY KEY, "body" text NOT NULL);\n',
   'src/db/schema.ts': 'import { pgTable, serial, text } from "drizzle-orm/pg-core";\nexport const notes = pgTable("notes", { id: serial("id").primaryKey(), body: text("body").notNull() });\n',
   'app/page.tsx': 'export default function Page() { return <main>Hello</main>; }\n',
+  'app/layout.tsx': [
+    "import { Analytics } from '@vercel/analytics/next';",
+    '',
+    'export default function RootLayout({ children }: { children: React.ReactNode }) {',
+    '  return (',
+    '    <html lang="en">',
+    '      <body>',
+    '        {children}',
+    '        <Analytics />',
+    '      </body>',
+    '    </html>',
+    '  );',
+    '}',
+    '',
+  ].join('\n'),
   'app/api/checkout/route.ts':
     'import Stripe from "stripe";\nconst stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);\nexport async function POST() { const session = await stripe.checkout.sessions.create({ mode: "subscription", line_items: [] }); return Response.json({ url: session.url }); }\n',
   'app/api/uploads/route.ts':

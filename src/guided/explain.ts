@@ -7,22 +7,11 @@
 import { logger, colors } from '../core/logger.js';
 import { isAdvanced } from '../core/mode.js';
 import { analyzeProject, type NeedId, type ProjectAnalysis } from '../detection/requirements.js';
+import { CAPABILITIES, PROVIDER_GUIDES } from '../guide/catalog.js';
 import { blank, caution, done, say, todo } from './shared.js';
 
-interface NeedLine {
-  need: NeedId;
-  emoji: string;
-  title: string;
-  provider: string;
-}
-
-const NEED_LINES: NeedLine[] = [
-  { need: 'hosting', emoji: '🌐', title: 'Hosting', provider: 'Vercel' },
-  { need: 'database', emoji: '🗄️', title: 'Database', provider: 'Neon PostgreSQL' },
-  { need: 'payments', emoji: '💳', title: 'Payments', provider: 'Stripe' },
-  { need: 'storage', emoji: '📁', title: 'File storage', provider: 'Cloudflare R2' },
-  { need: 'email', emoji: '📧', title: 'Email', provider: 'Resend' },
-];
+/** The needs `explain` lists, in order; titles and emoji come from the catalog. */
+const NEED_LINES = ['hosting', 'database', 'payments', 'storage', 'email'] as const;
 
 function evidence(analysis: ProjectAnalysis, need: NeedId): void {
   if (!isAdvanced()) return;
@@ -83,11 +72,19 @@ export function renderNeeds(analysis: ProjectAnalysis): void {
   say(colors.bold('Your app appears to need:'));
   blank();
 
-  for (const line of NEED_LINES) {
-    if (!analysis.needs[line.need].detected) continue;
-    say(`${line.emoji} ${colors.bold(line.title)}`);
-    say(`   ${line.provider}`);
-    evidence(analysis, line.need);
+  for (const need of NEED_LINES) {
+    if (!analysis.needs[need].detected) continue;
+    const capability = CAPABILITIES[need];
+    say(`${capability.emoji} ${colors.bold(capability.name)}`);
+    if (need === 'hosting') {
+      const { hosting, backend } = analysis.detection;
+      if (hosting === 'vercel') say(`   Vercel ${colors.dim('- your website')}`);
+      if (backend) say(`   Render ${colors.dim(`- your ${backend.label} backend`)}`);
+    } else {
+      // The recommendation carries the display name, e.g. "Neon PostgreSQL".
+      say(`   ${analysis.recommended.find((item) => item.capability === need)?.name ?? PROVIDER_GUIDES[capability.provider].name}`);
+    }
+    evidence(analysis, need);
     blank();
   }
 

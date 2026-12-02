@@ -160,10 +160,7 @@ class RenderProvider implements Provider {
     if (!settings) return [];
     const name = renderServiceName(context.config);
     const known = context.state.render?.serviceId;
-    const shape =
-      settings.runtime === 'docker'
-        ? `Docker${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`
-        : `${settings.runtime}${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`;
+    const shape = `${settings.runtime === 'docker' ? 'Docker' : settings.runtime}${settings.rootDirectory ? ` in ${settings.rootDirectory}/` : ''}`;
 
     return [
       {
@@ -330,6 +327,17 @@ class RenderProvider implements Provider {
         provider: 'render',
         reason: 'Free Render services cannot have a disk, and their files are wiped on every deploy.',
         fix: ['Set backend.render.plan to "starter" (or larger) in vibe.config.ts, or remove the disk.'],
+        changesMade: false,
+      });
+    }
+    if (settings?.preDeployCommand && settings.plan === 'free') {
+      throw new VibeError('A pre-deploy command needs a paid Render plan', {
+        provider: 'render',
+        reason: 'Render runs pre-deploy commands (such as database migrations) only on paid instance types.',
+        fix: [
+          'Set backend.render.plan to "starter" (or larger) in vibe.config.ts,',
+          `or remove preDeployCommand and append it to the build command: "${settings.buildCommand ?? '<build>'} && ${settings.preDeployCommand}"`,
+        ],
         changesMade: false,
       });
     }

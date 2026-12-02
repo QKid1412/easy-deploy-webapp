@@ -75,10 +75,12 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   }
 
   // --- Production ----------------------------------------------------------
-  const url = state.vercel?.productionUrl;
+  // A backend-only project is reached through its Render address.
+  const website = config.deployment.provider === 'vercel';
+  const url = website ? state.vercel?.productionUrl : state.render?.url;
   let health: Awaited<ReturnType<typeof verifyDeployment>> | null = null;
   if (url && !options.offline) {
-    health = await verifyDeployment(url, config.healthCheckPath);
+    health = await verifyDeployment(url, website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/'));
   }
 
   if (options.json) {
