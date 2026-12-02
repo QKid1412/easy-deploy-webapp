@@ -13,6 +13,7 @@ import { join, relative } from 'node:path';
 import { listDir, pathExists, readText } from '../utils/fs.js';
 import type { VibeConfig } from '../config/schema.js';
 import type { ProviderId } from '../credentials/types.js';
+import { PYTHON_DATABASE_PACKAGES } from './backend.js';
 import { detectProject, type DetectionResult } from './detect.js';
 
 export type NeedId = 'hosting' | 'database' | 'payments' | 'storage' | 'email' | 'auth' | 'ai';
@@ -47,7 +48,7 @@ export interface ProjectAnalysis {
   /** A package.json (or index.html) was found - there is an app here. */
   hasApp: boolean;
   frameworkLabel: string | null;
-  language: 'TypeScript' | 'JavaScript' | null;
+  language: 'TypeScript' | 'JavaScript' | 'Python' | null;
   /** "Detected" lines, e.g. "Next.js", "Stripe SDK". */
   detected: string[];
   needs: Record<NeedId, Need>;
@@ -84,7 +85,8 @@ export const MANAGED_ENV_VARS = new Set([
   'RESEND_FROM_EMAIL',
 ]);
 
-const PLATFORM_ENV = /^(NODE_ENV|VERCEL|VERCEL_[A-Z_]+|NEXT_RUNTIME|NEXT_PHASE|PORT|CI|TZ|HOSTNAME|npm_[a-z_]+)$/;
+const PLATFORM_ENV =
+  /^(NODE_ENV|VERCEL|VERCEL_[A-Z_]+|NEXT_RUNTIME|NEXT_PHASE|PORT|CI|TZ|HOSTNAME|npm_[a-z_]+|RENDER|RENDER_[A-Z_]+|PYTHONUNBUFFERED|PYTHONPATH|DJANGO_SETTINGS_MODULE|WEB_CONCURRENCY)$/;
 
 const AUTH_LIBRARIES: Record<string, string> = {
   'next-auth': 'NextAuth / Auth.js',
@@ -115,8 +117,20 @@ const AI_LIBRARIES: Record<string, string> = {
   'groq-sdk': 'Groq',
 };
 
-const SOURCE_ROOTS = ['app', 'src', 'pages', 'lib', 'server', 'components', 'utils', 'api', 'routes', 'actions'];
-const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|astro)$/;
+/** Python packages (requirements.txt / pyproject.toml) -> capability. */
+const PY_NEEDS: Array<{ need: NeedId; packages: string[] }> = [
+  { need: 'database', packages: PYTHON_DATABASE_PACKAGES },
+  { need: 'payments', packages: ['stripe'] },
+  { need: 'storage', packages: ['boto3', 'aioboto3', 'django-storages'] },
+  { need: 'email', packages: ['resend', 'sendgrid', 'postmarker', 'fastapi-mail', 'flask-mail'] },
+  { need: 'auth', packages: ['django-allauth', 'authlib', 'fastapi-users', 'flask-login', 'python-jose', 'pyjwt'] },
+  { need: 'ai', packages: ['openai', 'anthropic', 'google-generativeai', 'google-genai', 'langchain', 'groq', 'replicate', 'litellm'] },
+];
+
+const SOURCE_ROOTS = ['app', 'src', 'pages', 'lib', 'server', 'components', 'utils', 'api', 'routes', 'actions', 'backend', 'frontend', 'web', 'client'];
+const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|astro|py)$/;
+/** Folders that never hold the app's own code. */
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'venv', 'env', '__pycache__', 'site-packages']);
 const MAX_FILES = 600;
 
 interface SourceScan {
@@ -128,11 +142,11 @@ interface SourceScan {
 }
 
 const CODE_PATTERNS: Record<string, RegExp> = {
-  checkout: /checkout\.sessions\.create|createCheckoutSession|redirectToCheckout|stripe\.prices|price_[A-Za-z0-9]{8,}|priceId/,
+  checkout: /checkout\.sessions\.create|checkout\.Session\.create|createCheckoutSession|redirectToCheckout|stripe\.prices|price_[A-Za-z0-9]{8,}|priceId/,
   subscription: /subscriptions?\.(create|retrieve|update)|customer\.subscription|billing[_ ]?portal/i,
-  upload: /multipart\/form-data|formData\.get\(|type=["']file["']|PutObjectCommand|getSignedUrl|createPresignedPost|upload(ed)?File/,
-  email: /resend\.emails\.send|sendEmail\(|nodemailer\.createTransport|@react-email/,
-  sql: /pgTable\(|drizzle\(|sql`|prisma\.\w+\.(findMany|create)|new Pool\(|neon\(/,
+  upload: /multipart\/form-data|formData\.get\(|type=["']file["']|PutObjectCommand|getSignedUrl|createPresignedPost|upload(ed)?File|UploadFile|request\.files|FileField\(|ImageField\(|upload_fileobj|generate_presigned/,
+  email: /resend\.[Ee]mails\.send|sendEmail\(|send_mail\(|nodemailer\.createTransport|@react-email/,
+  sql: /pgTable\(|drizzle\(|sql`|prisma\.\w+\.(findMany|create)|new Pool\(|neon\(|create_(?:async_)?engine\(|psycopg2?\.connect|asyncpg\.connect/,
 };
 
 function normaliseImport(specifier: string): string | null {
@@ -177,6 +191,10 @@ async function scanSources(projectRoot: string): Promise<SourceScan> {
       for (const match of text.matchAll(/(?:process\.env\.|import\.meta\.env\.|process\.env\[['"])([A-Z][A-Z0-9_]{2,})/g)) {
         if (!scan.envNames.has(match[1])) scan.envNames.set(match[1], rel);
       }
+      // Python: os.environ["X"], os.environ.get("X"), os.getenv("X")
+      for (const match of text.matchAll(/os\.(?:environ(?:\.get)?|getenv)\s*[[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]/g)) {
+        if (!scan.envNames.has(match[1])) scan.envNames.set(match[1], rel);
+      }
       for (const [id, pattern] of Object.entries(CODE_PATTERNS)) {
         if (!scan.patterns.has(id) && pattern.test(text)) scan.patterns.set(id, rel);
       }
@@ -190,7 +208,7 @@ async function scanSources(projectRoot: string): Promise<SourceScan> {
     }
 
     const name = current.split(/[\\/]/).pop() ?? '';
-    if (name === 'node_modules' || name.startsWith('.') || name === 'dist' || name === 'build') continue;
+    if (SKIP_DIRS.has(name) || name.startsWith('.')) continue;
     for (const entry of await listDir(current)) {
       queue.push(join(current, entry));
     }
@@ -311,11 +329,28 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   const aiEnv = envHas(/^(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|REPLICATE_API_TOKEN|GROQ_API_KEY)$/);
   if (aiEnv) add('ai', `${aiEnv} setting`);
 
+  // --- Python backend ------------------------------------------------------
+  const backend = detection.backend;
+  const python = new Set(backend?.pythonPackages ?? []);
+  const where = backend ? `${backend.rootDirectory ? `${backend.rootDirectory}/` : ''}${backend.manifest ?? ''}` : '';
+  for (const { need, packages } of PY_NEEDS) {
+    for (const name of packages.filter((candidate) => python.has(candidate))) add(need, `${name} (${where})`);
+  }
+  const pyAuth = PY_NEEDS.find((entry) => entry.need === 'auth')?.packages.find((name) => python.has(name));
+  const pyAi = PY_NEEDS.find((entry) => entry.need === 'ai')?.packages.find((name) => python.has(name));
+
   // --- Detected facts ------------------------------------------------------
   const framework = frameworkLabel(detection, deps);
-  const language = has('typescript') ? 'TypeScript' : detection.packageJson ? 'JavaScript' : null;
+  const language: ProjectAnalysis['language'] = has('typescript')
+    ? 'TypeScript'
+    : detection.packageJson
+      ? 'JavaScript'
+      : backend?.manifest
+        ? 'Python'
+        : null;
   const detected: string[] = [];
-  if (framework) detected.push(framework);
+  if (framework) detected.push(detection.webRoot ? `${framework} (in ${detection.webRoot}/)` : framework);
+  if (backend) detected.push(`${backend.label} backend${backend.rootDirectory ? ` (in ${backend.rootDirectory}/)` : ''}`);
   if (language === 'TypeScript') detected.push('TypeScript');
   if (has('tailwind')) detected.push('Tailwind CSS');
   if (has('drizzle')) detected.push('Drizzle');
@@ -324,6 +359,8 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   if (needs.payments.detected) detected.push(has('stripe') ? 'Stripe' : 'Payments');
   if (needs.storage.detected) detected.push('File upload');
   if (needs.email.detected) detected.push(has('resend') ? 'Resend' : 'Email');
+  if (pyAuth) authLibs.push(pyAuth);
+  if (pyAi) aiLibs.push(pyAi);
   if (authLibs.length > 0) detected.push(`Sign-in (${authLibs.join(', ')})`);
   if (aiLibs.length > 0) detected.push(`AI (${aiLibs.join(', ')})`);
 
@@ -339,10 +376,19 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
     email: needs.email.detected ? 'resend' : 'none',
   };
 
-  const recommended: Recommendation[] = [
-    { capability: 'hosting', provider: 'vercel', name: 'Vercel', reason: framework ? `Best home for ${framework} apps` : 'Hosts your website' },
-    { capability: 'code', provider: 'github', name: 'GitHub', reason: 'Keeps your code safe and triggers deployments' },
-  ];
+  const recommended: Recommendation[] = [];
+  if (detection.hosting === 'vercel') {
+    recommended.push({ capability: 'hosting', provider: 'vercel', name: 'Vercel', reason: framework ? `Best home for ${framework} apps` : 'Hosts your website' });
+  }
+  if (backend) {
+    recommended.push({
+      capability: 'hosting',
+      provider: 'render',
+      name: 'Render',
+      reason: backend.runtime === 'docker' ? 'Runs your Docker container' : `Runs your ${backend.label} backend`,
+    });
+  }
+  recommended.push({ capability: 'code', provider: 'github', name: 'GitHub', reason: 'Keeps your code safe and triggers deployments' });
   if (services.database === 'neon') {
     recommended.push({ capability: 'database', provider: 'neon', name: 'Neon PostgreSQL', reason: 'Your app stores data' });
   }
@@ -378,7 +424,10 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   );
 
   const hasApp =
-    Boolean(detection.packageJson) || (await pathExists(join(projectRoot, 'index.html')));
+    Boolean(detection.packageJson) ||
+    Boolean(backend) ||
+    Boolean(detection.webRoot) ||
+    (await pathExists(join(projectRoot, 'index.html')));
 
   return {
     projectRoot,

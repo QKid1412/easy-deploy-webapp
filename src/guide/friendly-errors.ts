@@ -162,7 +162,8 @@ export function explainError(error: unknown, providerHint?: ProviderId): Friendl
     label: provider ? `Yes — reconnect ${name} now` : 'Reconnect my accounts',
   };
   const skip: RecoveryAction | null =
-    provider && provider !== 'vercel' ? { id: 'skip', label: `Skip ${name}` } : null;
+    // The hosts cannot be skipped: without them there is nothing to deploy.
+    provider && provider !== 'vercel' && provider !== 'render' ? { id: 'skip', label: `Skip ${name}` } : null;
   const dashboard: RecoveryAction | null = provider
     ? { id: 'open-dashboard', label: `🌐 Open ${name}` }
     : null;

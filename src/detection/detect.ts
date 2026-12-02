@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
 import { slugify } from '../utils/slug.js';
 import type { VibeConfig } from '../config/schema.js';
+import { FRONTEND_DIRS, PYTHON_DATABASE_PACKAGES, detectBackend, type DetectedBackend } from './backend.js';
 
 export interface PackageJson {
   name?: string;
@@ -39,7 +40,9 @@ export type SignalId =
   | 'resend'
   | 'nodemailer'
   | 'git'
-  | 'vercel';
+  | 'vercel'
+  | 'python'
+  | 'docker';
 
 export interface DetectionSignal {
   id: SignalId;
@@ -61,6 +64,14 @@ export interface DetectionResult {
   hasGitRepo: boolean;
   /** Suggested service selection derived from the signals. */
   suggestion: VibeConfig['services'];
+  /** A Python or Docker backend, hosted on Render. */
+  backend: DetectedBackend | null;
+  /** 'none' when the project is only a backend (no JavaScript website). */
+  hosting: 'vercel' | 'none';
+  /** Folder holding the website when it is not the repository root, e.g. 'frontend'. */
+  webRoot: string | null;
+  /** Which deployed app talks to the database. */
+  databaseApp: 'web' | 'backend' | 'both';
 }
 
 function allDependencies(packageJson: PackageJson | null): Record<string, string> {
@@ -119,8 +130,11 @@ async function sourceContains(projectRoot: string, pattern: RegExp): Promise<str
   return null;
 }
 
+/** Dependencies that mean "this package.json is a website", not just tooling. */
+const WEBSITE_DEPS = ['next', 'vite', 'react', 'astro', '@sveltejs/kit', 'nuxt', '@remix-run/react', 'vue', 'svelte', 'gatsby'];
+
 /** Inspects a project directory and proposes a configuration. */
-export async function detectProject(projectRoot: string): Promise<DetectionResult> {
+export async function detectProject(projectRoot: string, options: { nested?: boolean } = {}): Promise<DetectionResult> {
   const packageJson = await readJson<PackageJson>(join(projectRoot, 'package.json'));
   const deps = allDependencies(packageJson);
   const signals: DetectionSignal[] = [];
@@ -215,9 +229,72 @@ export async function detectProject(projectRoot: string): Promise<DetectionResul
     (await pathExists(join(projectRoot, '.vercel/project.json'))) ? '.vercel/project.json' : null,
   );
 
-  const has = (id: SignalId) => signals.find((signal) => signal.id === id)?.present ?? false;
+  const signal = (id: SignalId) => signals.find((candidate) => candidate.id === id);
+  const has = (id: SignalId) => signal(id)?.present ?? false;
+  /** Marks a signal present (keeping the first evidence found). */
+  const mark = (id: SignalId, evidence: string) => {
+    const found = signal(id);
+    if (found && !found.present) {
+      found.present = true;
+      found.evidence = evidence;
+    }
+  };
 
-  const framework = has('nextjs') ? 'nextjs' : has('vite') ? 'vite' : has('react') ? 'create-react-app' : null;
+  let framework = has('nextjs') ? 'nextjs' : has('vite') ? 'vite' : has('react') ? 'create-react-app' : null;
+  const rootHasWebsite = framework !== null || WEBSITE_DEPS.some((name) => name in deps);
+  const jsDatabase = has('postgres') || has('neon') || has('drizzle') || has('prisma');
+
+  // --- Website in a subfolder (frontend/, web/, client/) --------------------
+  let webRoot: string | null = null;
+  let webUsesDatabase = jsDatabase;
+  if (!rootHasWebsite && !options.nested) {
+    for (const dir of FRONTEND_DIRS) {
+      if (!(await pathExists(join(projectRoot, dir, 'package.json')))) continue;
+      const web = await detectProject(join(projectRoot, dir), { nested: true });
+      const webDeps = allDependencies(web.packageJson);
+      if (!web.framework && !WEBSITE_DEPS.some((name) => name in webDeps)) continue;
+
+      webRoot = dir;
+      framework = web.framework;
+      for (const found of web.signals) {
+        if (found.present && found.id !== 'git') mark(found.id, `${dir}/${found.evidence ?? ''}`);
+      }
+      webUsesDatabase = ['postgres', 'neon', 'drizzle', 'prisma'].some((id) => web.signals.find((s) => s.id === id)?.present);
+      break;
+    }
+  }
+
+  // --- Backend: Python / Docker ----------------------------------------------
+  const backend = options.nested ? null : await detectBackend(projectRoot, rootHasWebsite);
+  signals.push(
+    {
+      id: 'python',
+      label: 'Python',
+      present: Boolean(backend?.manifest),
+      evidence: backend?.manifest ? (backend.rootDirectory ? `${backend.rootDirectory}/${backend.manifest}` : backend.manifest) : undefined,
+    },
+    {
+      id: 'docker',
+      label: 'Docker',
+      present: backend?.runtime === 'docker',
+      evidence: backend?.runtime === 'docker' ? backend.evidence[0] : undefined,
+    },
+  );
+
+  const python = new Set(backend?.pythonPackages ?? []);
+  const pyEvidence = (name: string) => `${backend?.rootDirectory ? `${backend.rootDirectory}/` : ''}${backend?.manifest} (${name})`;
+  const pyDatabase = PYTHON_DATABASE_PACKAGES.find((name) => python.has(name));
+  if (pyDatabase) mark('postgres', pyEvidence(pyDatabase));
+  if (python.has('stripe')) mark('stripe', pyEvidence('stripe'));
+  if (python.has('boto3')) {
+    mark('s3', pyEvidence('boto3'));
+    mark('upload', pyEvidence('boto3'));
+  }
+  if (python.has('resend')) mark('resend', pyEvidence('resend'));
+
+  const hosting: DetectionResult['hosting'] = rootHasWebsite || webRoot || !backend ? 'vercel' : 'none';
+  const databaseApp: DetectionResult['databaseApp'] =
+    hosting === 'none' ? 'backend' : pyDatabase && webUsesDatabase ? 'both' : pyDatabase ? 'backend' : 'web';
 
   const folderName = projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? 'app';
   const suggestedName = slugify(packageJson?.name?.replace(/^@[^/]+\//, '') ?? folderName);
@@ -242,9 +319,13 @@ export async function detectProject(projectRoot: string): Promise<DetectionResul
     suggestedName,
     signals,
     framework,
-    packageManager: await detectPackageManager(projectRoot),
+    packageManager: await detectPackageManager(webRoot ? join(projectRoot, webRoot) : projectRoot),
     hasGitRepo,
     suggestion,
+    backend,
+    hosting,
+    webRoot,
+    databaseApp,
   };
 }
 
@@ -260,5 +341,7 @@ export const DISPLAY_SIGNALS: SignalId[] = [
   'stripe',
   'upload',
   'resend',
+  'python',
+  'docker',
   'git',
 ];

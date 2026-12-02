@@ -597,8 +597,11 @@ function buildManifest(
   urls: { web?: string; backend?: string } = {},
 ): EnvManifest {
   const manifest = new EnvManifest();
+  // A variable that names no app goes to the website - or, when there is no
+  // website (a backend-only project), to the backend, so it is never dropped.
+  const fallback = context.config.deployment.provider === 'none' ? 'backend' : 'web';
   const routed = (spec: EnvVarSpec) => {
-    const target = spec.app ?? 'web';
+    const target = spec.app ?? fallback;
     return target === 'both' || target === app;
   };
   manifest.addMany(contributed.filter(routed));

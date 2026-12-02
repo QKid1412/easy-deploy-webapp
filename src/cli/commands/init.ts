@@ -107,7 +107,11 @@ function renderDetection(detection: DetectionResult): void {
     const signal = detection.signals.find((candidate) => candidate.id === id);
     if (!signal) continue;
     if (signal.present) {
-      logger.success(signal.label);
+      logger.success(signal.evidence && (id === 'python' || id === 'docker') ? `${signal.label} (${signal.evidence})` : signal.label);
+    } else if (id === 'python' || id === 'docker' || (!detection.packageJson && !detection.webRoot && id !== 'git')) {
+      // Only worth mentioning when present: most projects are neither Python
+      // nor Docker, and a Python project has no JavaScript framework to miss.
+      continue;
     } else {
       logger.print(`  ${colors.dim('✗')} ${colors.dim(signal.label)}`);
     }
@@ -119,7 +123,10 @@ function renderDetection(detection: DetectionResult): void {
 
   const suggestion = detection.suggestion;
   const lines = [
-    'Vercel',
+    detection.hosting === 'vercel' ? `Vercel${detection.webRoot ? ` (${detection.webRoot}/)` : ''}` : null,
+    detection.backend
+      ? `Render backend - ${detection.backend.label}${detection.backend.rootDirectory ? ` (${detection.backend.rootDirectory}/)` : ''}`
+      : null,
     suggestion.database === 'neon' ? 'Neon' : null,
     suggestion.orm === 'drizzle' ? 'Drizzle' : null,
     suggestion.payments === 'stripe' ? 'Stripe' : null,
@@ -154,7 +161,16 @@ async function runWizard(
   });
 
   logger.print('');
-  logger.print(colors.dim('Deployment: Vercel'));
+  logger.print(
+    colors.dim(
+      [
+        (current?.deployment.provider ?? detected.hosting) === 'vercel' ? 'Website: Vercel' : 'Website: none',
+        current?.backend || detected.backend ? 'Backend: Render' : null,
+      ]
+        .filter(Boolean)
+        .join('   '),
+    ),
+  );
 
   const database = await ui.select<'neon' | 'none'>({
     message: 'Database',
@@ -220,7 +236,8 @@ async function runWizard(
     projectRoot,
     { ...detected, suggestedName: slugify(projectName) },
     services,
-    { interactive: true, current },
+    // The name typed above wins over the one already in the file.
+    { interactive: true, current: current ? { ...current, projectName } : undefined },
   );
 
   return writeConfiguration(projectRoot, config, detected);
@@ -233,6 +250,51 @@ async function runWizard(
 export interface BuildOptions {
   interactive: boolean;
   current?: VibeConfig;
+  /** Vercel Web Analytics; defaults to the current setting, else on. */
+  analytics?: boolean;
+  /** Backend start command when detection could not work it out. */
+  backendStartCommand?: string;
+}
+
+/**
+ * Render settings for a detected backend. A Python app whose start command
+ * could not be inferred is asked for one (or takes VIBE_DEPLOY_START_COMMAND).
+ */
+async function backendSettings(
+  detection: DetectionResult,
+  options: BuildOptions,
+): Promise<Record<string, unknown>> {
+  const backend = detection.backend as NonNullable<DetectionResult['backend']>;
+  const base = {
+    rootDirectory: backend.rootDirectory,
+    healthCheckPath: '/',
+  };
+
+  if (backend.runtime === 'docker') {
+    return {
+      ...base,
+      runtime: 'docker',
+      dockerfilePath: backend.dockerfilePath ?? './Dockerfile',
+      dockerContext: backend.dockerContext ?? '.',
+    };
+  }
+
+  const startCommand =
+    options.backendStartCommand ??
+    backend.startCommand ??
+    (await ui.text({
+      message: `How does your ${backend.label} app start? (the command you run locally)`,
+      placeholder: 'python main.py',
+      envVar: 'VIBE_DEPLOY_START_COMMAND',
+      validate: (value) => (value.trim() ? undefined : 'Enter the command, e.g. python main.py'),
+    }));
+
+  return {
+    ...base,
+    runtime: 'python',
+    buildCommand: backend.buildCommand ?? 'pip install -r requirements.txt',
+    startCommand,
+  };
 }
 
 export async function buildConfig(
@@ -246,17 +308,42 @@ export async function buildConfig(
   const current = options.current;
   const projectName = current?.projectName ?? detection.suggestedName;
 
+  // An existing file always wins; detection only fills in a new project.
+  const hosting = current?.deployment.provider ?? detection.hosting;
+  let analytics = options.analytics ?? current?.deployment.analytics ?? true;
+
+  if (options.interactive && hosting === 'vercel') {
+    ui.heading('Vercel');
+    analytics = await ui.confirm({
+      message: 'Turn on Vercel Web Analytics (visitor and page-view stats)?',
+      initialValue: analytics,
+      fallback: analytics,
+    });
+  }
+
   const draft: Record<string, unknown> = {
     version: 1,
     projectName,
     deployment: {
-      provider: 'vercel',
-      framework: detection.framework,
+      ...(current?.deployment ?? {}),
+      provider: hosting,
+      framework: current?.deployment.framework ?? detection.framework,
+      rootDirectory: current?.deployment.rootDirectory ?? detection.webRoot ?? undefined,
       domains: current?.deployment.domains ?? [],
+      analytics,
     },
     services,
+    secrets: current?.secrets ?? [],
+    env: current?.env,
     healthCheckPath: current?.healthCheckPath ?? '/api/health',
   };
+
+  // --- Backend (Render) ----------------------------------------------------
+  if (current?.backend) {
+    draft.backend = current.backend;
+  } else if (detection.backend) {
+    draft.backend = { provider: 'render', render: await backendSettings(detection, options) };
+  }
 
   // --- GitHub --------------------------------------------------------------
   if (services.github) {
@@ -341,6 +428,8 @@ export async function buildConfig(
         branch: current?.database?.neon.branch ?? 'main',
         databaseName: current?.database?.neon.databaseName ?? 'neondb',
         pooled: current?.database?.neon.pooled ?? true,
+        app: current?.database?.neon.app ?? detection.databaseApp,
+        variables: current?.database?.neon.variables,
       },
     };
   }
@@ -526,7 +615,12 @@ async function writeConfiguration(
 
   logger.print('');
   logger.print(colors.dim('Services:'));
-  logger.print(`  ${colors.green('✓')} Vercel`);
+  if (config.deployment.provider === 'vercel') {
+    logger.print(`  ${colors.green('✓')} Vercel${config.deployment.analytics ? colors.dim(' + Web Analytics') : ''}`);
+  }
+  if (config.backend) {
+    logger.print(`  ${colors.green('✓')} Render ${colors.dim(`(${config.backend.render.runtime} backend)`)}`);
+  }
   if (config.services.github) logger.print(`  ${colors.green('✓')} GitHub`);
   if (config.services.database === 'neon') logger.print(`  ${colors.green('✓')} Neon PostgreSQL`);
   if (config.services.orm === 'drizzle') logger.print(`  ${colors.green('✓')} Drizzle ORM`);

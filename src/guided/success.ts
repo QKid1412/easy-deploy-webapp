@@ -37,6 +37,10 @@ function dashboardUrl(id: keyof typeof PROVIDER_GUIDES, config: VibeConfig, stat
         : 'https://dashboard.stripe.com/test/payments';
     case 'github':
       return state.github?.fullName ? `https://github.com/${state.github.fullName}` : PROVIDER_GUIDES.github.dashboardUrl;
+    case 'render':
+      return state.render?.serviceId
+        ? `https://dashboard.render.com/web/${state.render.serviceId}`
+        : PROVIDER_GUIDES.render.dashboardUrl;
     default:
       return PROVIDER_GUIDES[id].dashboardUrl;
   }
@@ -73,7 +77,11 @@ export async function showSuccess(
   say(colors.cyan(colors.bold(result.url ?? '(no URL returned)')));
   blank();
 
-  done('Website deployed');
+  const website = config.deployment.provider === 'vercel';
+  if (website) done('Website deployed');
+  if (config.backend) {
+    done(`Backend deployed${website && result.backendUrl ? colors.dim(` (${result.backendUrl})`) : ''}`);
+  }
   if (config.services.database === 'neon') done('Database connected');
   if (config.services.payments === 'stripe') done('Payments connected');
   if (config.services.storage === 'r2') done('File storage connected');
@@ -82,7 +90,7 @@ export async function showSuccess(
 
   if (result.healthy === false) {
     blank();
-    caution("The website hasn't answered yet - new sites can take a minute to wake up.");
+    caution("Your app hasn't answered yet - new apps can take a minute to wake up.");
   }
   if (config.services.payments === 'stripe' && config.payments?.stripe.environment !== 'live') {
     blank();
@@ -93,7 +101,8 @@ export async function showSuccess(
 
   const options: Array<ui.SelectOption<string>> = [
     ...(result.url ? [{ value: 'site', label: '🌐 Open my website' }] : []),
-    { value: 'vercel', label: '📊 Open Vercel' },
+    ...(website ? [{ value: 'vercel', label: '📊 Open Vercel' }] : []),
+    ...(config.backend ? [{ value: 'render', label: '🖥️  Open Render' }] : []),
     ...(config.services.github ? [{ value: 'github', label: '🐙 Open GitHub' }] : []),
     ...(config.services.payments === 'stripe' ? [{ value: 'stripe', label: '💳 Open Stripe' }] : []),
     ...(config.services.database === 'neon' ? [{ value: 'neon', label: '🗄️  Open Neon' }] : []),

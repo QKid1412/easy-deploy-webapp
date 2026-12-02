@@ -399,9 +399,14 @@ class StripeProvider implements Provider {
     const settings = context.config.payments?.stripe;
     if (!settings) return;
 
-    const base = context.deploymentUrl ?? context.state.vercel?.productionUrl;
+    // With no website the webhook goes to the backend; its address is only
+    // known once the Render service exists, so its first deploy skips this.
+    const base =
+      context.config.deployment.provider === 'none'
+        ? (context.backendUrl ?? context.state.render?.url)
+        : (context.deploymentUrl ?? context.state.vercel?.productionUrl);
     if (!base) {
-      logger.warn('Deployment URL is not known yet - skipping webhook configuration this run.');
+      logger.warn('Deployment URL is not known yet - skipping webhook configuration this run; the next deploy sets it up.');
       return;
     }
 

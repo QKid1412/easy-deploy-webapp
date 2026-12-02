@@ -46,7 +46,7 @@ github: {
 
 **API:** `api.vercel.com` REST (v2-v13)
 **Auth:** API token, or the token from a `vercel login` session
-**Enabled by:** always (it is the deployment target)
+**Enabled by:** `deployment.provider: "vercel"` (the default; `"none"` for a backend-only project)
 
 Owns three things no other provider does: the project, the production URL, and
 the environment variable push.
@@ -69,6 +69,19 @@ instead of failing with "already exists". Sensitive values are stored
 
 **Environment variables:** `NEXT_PUBLIC_APP_URL`.
 
+**Web Analytics** (`deployment.analytics`, on by default). Provisioning turns
+it on once per project with `POST /web/insights/toggle?projectId=…`
+(`{ "value": true }`) and records `analyticsEnabled` in state. That toggle is
+listed in Vercel's REST reference but not described there, so a failure is
+only a warning pointing at the dashboard's *Analytics → Enable* button - it
+never fails a deploy. Analytics also needs the app to load
+`@vercel/analytics`; the dry run warns when it does not, and the guided final
+check can add it (installs the package with the project's package manager,
+then adds `<Analytics />` to `app/layout`, wraps `pages/_app`, or calls
+`inject()` in a Vite entry). Setting it to `false` stops vibe-deploy from
+turning it on; it does not switch off analytics already enabled in the
+dashboard.
+
 **Config:**
 
 ```ts
@@ -79,7 +92,8 @@ deployment: {
   buildCommand: null,
   installCommand: null,
   outputDirectory: null,
-  domains: []                 // custom domains are optional
+  domains: [],                // custom domains are optional
+  analytics: true             // Vercel Web Analytics (default)
 }
 ```
 

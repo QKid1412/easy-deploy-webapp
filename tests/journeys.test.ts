@@ -6,14 +6,14 @@
  * their default - so a journey that only scripts passwords proves that a
  * user who just presses Enter gets all the way to a live URL.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { join } from 'node:path';
 import { runHome } from '../src/guided/home.js';
 import { runGuidedDeploy } from '../src/guided/deploy-flow.js';
 import { loadConfig } from '../src/config/load.js';
 import { readState } from '../src/deployment/state.js';
 import { listConfiguredProviders } from '../src/credentials/manager.js';
-import { pathExists } from '../src/utils/fs.js';
+import { pathExists, readText } from '../src/utils/fs.js';
 import { runCapture } from '../src/utils/exec.js';
 import { PROVIDER_GUIDES } from '../src/guide/catalog.js';
 import {
@@ -27,6 +27,10 @@ import {
   startJourney,
   type Journey,
 } from './journey-helpers.js';
+
+// Each journey runs the whole flow (git, privacy gate, deploy): ~10s alone,
+// and much longer while the suite runs other files in parallel.
+vi.setConfig({ testTimeout: 60_000 });
 
 const engine = { migrate: fakeMigrate, verify: fakeVerify };
 const ALL = ['github', 'vercel', 'neon', 'stripe', 'cloudflare-r2', 'resend'] as const;
@@ -245,6 +249,72 @@ describe('the app grew a new feature', () => {
     expect(output).toContain("Your app takes payments, but payments are turned off");
     expect((await loadConfig(journey.project))?.config.services.payments).toBe('stripe');
     expect(journey.world.provisions.get('stripe')).toEqual(['create']);
+  });
+});
+
+describe('Vercel Analytics', () => {
+  /** The SaaS fixture without @vercel/analytics in its code. */
+  function withoutAnalytics(): Record<string, string> {
+    const pkg = JSON.parse(SAAS_FILES['package.json']);
+    delete pkg.dependencies['@vercel/analytics'];
+    return {
+      ...SAAS_FILES,
+      'package.json': JSON.stringify(pkg, null, 2),
+      'app/layout.tsx': 'export default function RootLayout({ children }) {\n  return (\n    <html>\n      <body>\n        {children}\n      </body>\n    </html>\n  );\n}\n',
+    };
+  }
+
+  it('is on by default and added to the app in one step from the final check', async () => {
+    journey = await startJourney({
+      files: withoutAnalytics(),
+      gitRepo: true,
+      answers: [finish, { match: 'create Stripe products', answer: 'no' }, { match: 'Deploy now?', answer: 'fix:0' }],
+    });
+    await journey.connect(...ALL);
+    const installs: string[] = [];
+
+    const code = await runGuidedDeploy({
+      cwd: journey.project,
+      engine,
+      installPackage: async (_cwd, manager, name) => {
+        installs.push(`${manager} add ${name}`);
+        return { ok: true };
+      },
+    });
+    const output = journey.output();
+
+    expect(code).toBe(0);
+    expect((await loadConfig(journey.project))?.config.deployment.analytics).toBe(true);
+    expect(output).toContain('Vercel Analytics not added to your app yet');
+    const finalCheck = journey.prompts.find((prompt) => prompt.message === 'Deploy now?');
+    expect(finalCheck?.options).toContain('fix:0');
+    expect(output).toContain('Vercel Analytics added');
+    expect(installs).toEqual(['npm add @vercel/analytics']);
+    const layout = await readText(join(journey.project, 'app/layout.tsx'));
+    expect(layout).toContain("import { Analytics } from '@vercel/analytics/next';");
+    expect(layout).toContain('<Analytics />');
+    // The re-run check is clean, and the deploy went ahead.
+    expect(output).toContain('Everything looks ready.');
+    expect(output).toContain("You're Live!");
+  });
+
+  it('can be turned off with the simple questions', async () => {
+    journey = await startJourney({
+      files: withoutAnalytics(),
+      gitRepo: true,
+      answers: [
+        finish,
+        { match: 'Continue with the recommended setup?', answer: 'customize' },
+        { match: 'How would you like to choose?', answer: 'questions' },
+        { match: 'Turn on visitor stats?', answer: 'no' },
+        { match: 'create Stripe products', answer: 'no' },
+      ],
+    });
+    await journey.connect(...ALL);
+
+    expect(await runGuidedDeploy({ cwd: journey.project, engine })).toBe(0);
+    expect((await loadConfig(journey.project))?.config.deployment.analytics).toBe(false);
+    expect(journey.output()).not.toContain('Vercel Analytics not added');
   });
 });
 

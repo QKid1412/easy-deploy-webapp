@@ -10,7 +10,7 @@ import { verifyDeployment } from '../deployment/verify.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import { enabledProviders } from '../providers/registry.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
-import { describeAttempt } from './recovery.js';
+import { describeAttempt, hostsOf } from './recovery.js';
 import { bad, blank, caution, done, say, todo } from './shared.js';
 
 export function timeAgo(iso: string, now = Date.now()): string {
@@ -41,7 +41,10 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   const state = await readState(projectRoot);
   say(`${colors.dim('App:')}           ${config.projectName}`);
 
-  const url = state.vercel?.productionUrl;
+  const hosts = hostsOf(config);
+  // A backend-only project is reached through its Render address.
+  const url = hosts.website ? state.vercel?.productionUrl : state.render?.url;
+  const healthPath = hosts.website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/');
   if (url) say(`${colors.dim('Live at:')}       ${colors.cyan(url)}`);
   else say(`${colors.dim('Live at:')}       ${colors.dim('not deployed yet')}`);
   if (state.lastDeployAt) {
@@ -50,7 +53,7 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   blank();
 
   if (url && !options.offline) {
-    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, config.healthCheckPath));
+    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, healthPath));
     if (health.reachable) done('Website is up and responding');
     else caution("Website isn't responding right now - it may be waking up. Try again in a minute.");
     blank();
@@ -67,7 +70,7 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   if (state.lastAttempt && state.lastAttempt.succeeded === false) {
     blank();
     caution('The last deployment did not finish:');
-    for (const line of describeAttempt(state.lastAttempt)) say(colors.dim(`  ${line}`));
+    for (const line of describeAttempt(state.lastAttempt, hosts)) say(colors.dim(`  ${line}`));
     say(colors.dim('  Choose "🚀 Deploy this app" to retry - finished steps are reused.'));
   }
   blank();

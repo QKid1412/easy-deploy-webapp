@@ -43,9 +43,12 @@ export function renderDefaultStack(): void {
   logger.print('');
 }
 
-/** Human list of the services a selection turns on, e.g. for a summary. */
-export function serviceNames(services: VibeConfig['services']): string[] {
-  const names = ['Vercel'];
+/** Human list of the services a project uses, e.g. for a summary. */
+export function serviceNames(config: VibeConfig): string[] {
+  const { services } = config;
+  const names: string[] = [];
+  if (config.deployment.provider === 'vercel') names.push('Vercel');
+  if (config.backend) names.push('Render');
   if (services.github) names.push('GitHub');
   if (services.database === 'neon') names.push('Neon PostgreSQL');
   if (services.orm === 'drizzle') names.push('Drizzle');

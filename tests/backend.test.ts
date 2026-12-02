@@ -391,6 +391,39 @@ describe('deploying a website and a backend', () => {
     expect(world.env.backend).toEqual({ ADMIN_API_KEY: 'admin-key-value-123', ADMIN_COOKIE_SECURE: 'true' });
     expect(result.url).toBe(API_URL);
   });
+
+  it('sends provider settings to the backend when there is no website', async () => {
+    const world: World = { calls: [], env: { web: {}, backend: {} }, renderExists: false };
+    // Stripe-like: contributes a variable without saying which app it is for.
+    const payments: Provider = {
+      id: 'stripe',
+      title: 'stripe',
+      category: 'payments',
+      docsUrl: 'https://example.com',
+      summary: 'stripe',
+      isEnabled: (cfg) => cfg.services.payments === 'stripe',
+      authenticate: async () => undefined,
+      validate: async () => ({ ok: true, checks: [], warnings: [] }),
+      plan: async () => [],
+      provision: async () => undefined,
+      configureEnvironment: async (): Promise<EnvVarSpec[]> => [
+        { key: 'STRIPE_SECRET_KEY', value: 'sk_test_routing', targets: ['production'], sensitive: true, source: 'stripe' },
+      ],
+    };
+    useProviders([...fakes(world), payments]);
+    await connectAll();
+    await saveCredentials('stripe', { apiKey: 'x' } as never);
+    const root = await project({
+      projectName: 'pyshop',
+      deployment: { provider: 'none' },
+      services: { github: true, payments: 'stripe' },
+      payments: { stripe: {} },
+      backend: { render: { runtime: 'python', buildCommand: 'b', startCommand: 's' } },
+    });
+
+    await deploy({ projectRoot: root, target: 'production', dryRun: false, assumeYes: true, force: false, verify: VERIFY });
+    expect(world.env.backend.STRIPE_SECRET_KEY).toBe('sk_test_routing');
+  });
 });
 
 // ---------------------------------------------------------------------------

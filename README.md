@@ -260,6 +260,25 @@ Every provider is optional, per project. A static site with no database is a
 valid `vibe-deploy` project; so is the full stack, a website plus a separate
 API, or a single Docker app on Render with no website host at all.
 
+**What detection understands.** JavaScript websites (Next.js, Vite, React,
+Astro, SvelteKit, Nuxt, Remix), Python backends (FastAPI, Flask, Django, or
+any `requirements.txt` / `pyproject.toml` / `Pipfile` app) and Docker apps
+(`Dockerfile`, with or without compose). A backend found at the root with no
+website becomes a Render-only project (`deployment.provider: "none"`); one
+found in `api/`, `backend/` or `server/` sits next to the website; a website in
+`frontend/`, `web/` or `client/` is deployed from that folder. Build and start
+commands are inferred (`uvicorn main:app`, `gunicorn app:app`,
+`gunicorn mysite.wsgi:application`); when they cannot be, you're asked once.
+A Dockerfile next to a Next.js site is treated as self-hosting that site, not
+as a separate backend.
+
+**Vercel Web Analytics** is on by default (`deployment.analytics: true`). The
+deploy switches it on for the Vercel project, and because visits are only
+counted when the page loads `@vercel/analytics`, the final check offers
+**✓ Add Vercel Analytics for me** (Next.js App/Pages Router and Vite entries)
+and the dry run warns when it is missing. Set `deployment.analytics: false`,
+or answer *No* to "Turn on visitor stats?", to leave it off.
+
 ### All commands
 
 | Command | What it does |

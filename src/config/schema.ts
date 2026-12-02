@@ -149,8 +149,14 @@ export const vibeConfigSchema = z.object({
       outputDirectory: z.string().nullable().optional(),
       /** Optional custom domains. The default *.vercel.app always works. */
       domains: z.array(z.string()).default([]),
+      /**
+       * Vercel Web Analytics (visitors and page views). On by default: the
+       * deploy turns it on for the project, and the final check offers to add
+       * the `@vercel/analytics` component the app needs to report visits.
+       */
+      analytics: z.boolean().default(true),
     })
-    .default({ provider: 'vercel', domains: [] }),
+    .default({ provider: 'vercel', domains: [], analytics: true }),
 
   services: z
     .object({

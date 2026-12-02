@@ -30,6 +30,8 @@ export interface VercelState {
   productionUrl?: string;
   latestDeploymentId?: string;
   createdByVibeDeploy?: boolean;
+  /** Web Analytics was switched on for the project by vibe-deploy. */
+  analyticsEnabled?: boolean;
 }
 
 export interface NeonState {

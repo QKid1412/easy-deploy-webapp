@@ -34,6 +34,12 @@ import { askStripeProducts, customize, saveProjectConfig } from './configure.js'
 import { renderAnalysis } from './explain.js';
 import { ensureGitReady } from './git-setup.js';
 import { applyFix, renderPreflight, runPreflight } from './preflight.js';
+import {
+  addAnalytics,
+  inspectAnalytics,
+  manualInstructions,
+  type PackageInstaller,
+} from '../analytics/vercel-analytics.js';
 import { ProgressView } from './progress.js';
 import { runRecovery } from './recovery.js';
 import { blank, caution, done, rule, say } from './shared.js';
@@ -46,6 +52,8 @@ export interface GuidedDeployOptions {
   engine?: Pick<DeployOptions, 'migrate' | 'verify'>;
   /** Skip the live credential validation in the final check (tests). */
   offlinePreflight?: boolean;
+  /** Installs a package in the app (tests replace it; the default runs npm/pnpm/yarn/bun). */
+  installPackage?: PackageInstaller;
 }
 
 /** Service switches that turn off a provider. */
@@ -116,7 +124,7 @@ async function resolveConfig(projectRoot: string, analysis: ProjectAnalysis): Pr
     blank();
     say(colors.bold(`Deploying ${loaded.config.projectName}`));
     blank();
-    for (const name of serviceNames(loaded.config.services)) done(name);
+    for (const name of serviceNames(loaded.config)) done(name);
     blank();
     const choice = await ui.select<'go' | 'change' | 'back'>({
       message: 'Ready?',
@@ -254,12 +262,32 @@ async function askForMissingSecrets(config: VibeConfig): Promise<void> {
   }
 }
 
+/** "✓ Add Vercel Analytics for me": installs the package and wires it in. */
+async function addAnalyticsForMe(
+  projectRoot: string,
+  config: VibeConfig,
+  installPackage: PackageInstaller | undefined,
+): Promise<void> {
+  const status = await inspectAnalytics(projectRoot, config);
+  const result = await ui.withSpinner('Adding Vercel Analytics to your app', () =>
+    addAnalytics(projectRoot, status, installPackage),
+  );
+  if (result.ok) {
+    done('Vercel Analytics added - visits will show up in your Vercel dashboard after this deploy');
+    if (isAdvanced()) say(colors.dim(`  Changed: ${result.changed.join(', ')}`));
+    return;
+  }
+  caution(`I couldn't add it automatically. ${result.problem ?? ''}`);
+  for (const line of manualInstructions(status.packageManager)) say(colors.dim(`  ${line}`));
+}
+
 /** Final check, with "fix it for me" for every blocker. Null = not now. */
 async function finalCheck(
   projectRoot: string,
   analysis: ProjectAnalysis,
   config: VibeConfig,
   offline: boolean,
+  installPackage?: PackageInstaller,
 ): Promise<VibeConfig | null> {
   let current = config;
 
@@ -295,6 +323,8 @@ async function finalCheck(
 
     if (fix.kind === 'connect') {
       await connectProvider(fix.provider, { allowSkip: false });
+    } else if (fix.kind === 'add-analytics') {
+      await addAnalyticsForMe(projectRoot, current, installPackage);
     } else if (fix.kind === 'enable-service') {
       current = await updateServices(projectRoot, analysis, current, withProvider(current.services, fix.provider, analysis));
       current = (await resolveMissingProviders(projectRoot, analysis, current)) ?? current;
@@ -340,8 +370,9 @@ export async function deployWithProgress(
 
   // Beginner Mode: raw provider output goes to the log file, not the screen.
   if (!advanced) logger.setConsoleSuppressed(true);
+  let succeeded = false;
   try {
-    return await deploy({
+    const result = await deploy({
       projectRoot,
       target,
       dryRun: false,
@@ -350,9 +381,11 @@ export async function deployWithProgress(
       onProgress: (event) => view.handle(event),
       ...engine,
     });
+    succeeded = true;
+    return result;
   } finally {
     logger.setConsoleSuppressed(false);
-    view.end();
+    view.end(succeeded);
   }
 }
 
@@ -399,7 +432,7 @@ export async function runGuidedDeploy(options: GuidedDeployOptions): Promise<num
   done('Everything is connected.');
 
   // --- Final check ---------------------------------------------------------
-  const checked = await finalCheck(projectRoot, analysis, config, options.offlinePreflight ?? false);
+  const checked = await finalCheck(projectRoot, analysis, config, options.offlinePreflight ?? false, options.installPackage);
   if (!checked) return 0;
   config = checked;
 
@@ -413,7 +446,7 @@ export async function runGuidedDeploy(options: GuidedDeployOptions): Promise<num
       if (error instanceof CancelledError) throw error;
 
       const state = await readState(projectRoot);
-      const decision = await runRecovery(projectRoot, error, state.lastAttempt);
+      const decision = await runRecovery(projectRoot, error, state.lastAttempt, config);
 
       if (decision.action === 'stop') return 1;
       if (decision.action === 'reconnect') {

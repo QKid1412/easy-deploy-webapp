@@ -21,6 +21,7 @@ import * as ui from '../core/ui.js';
 import { openUrl } from '../core/browser.js';
 import { deploymentLogPath } from '../core/paths.js';
 import type { ProviderId } from '../credentials/types.js';
+import type { VibeConfig } from '../config/schema.js';
 import type { DeployAttemptState } from '../deployment/state.js';
 import { readText } from '../utils/fs.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
@@ -37,6 +38,7 @@ export type RecoveryDecision =
 const ACHIEVED: Record<string, string> = {
   github: 'your code was saved to GitHub',
   vercel: 'your website project was created',
+  render: 'your backend service was set up',
   neon: 'the database was created',
   stripe: 'payments were connected',
   'cloudflare-r2': 'file storage was created',
@@ -49,41 +51,65 @@ const FAILED: Record<string, string> = {
   check: 'the final check',
   github: 'uploading your code to GitHub',
   vercel: 'setting up the Vercel project',
+  render: 'setting up the Render backend',
   neon: 'creating the database',
   stripe: 'connecting Stripe',
   'cloudflare-r2': 'setting up file storage',
   resend: 'connecting email',
   environment: "configuring your app's settings",
   migrations: 'updating the database',
-  deploy: 'the Vercel deployment',
   verify: 'checking the website',
 };
 
 const STEP_PROVIDER: Record<string, ProviderId> = {
   github: 'github',
   vercel: 'vercel',
+  render: 'render',
   neon: 'neon',
   stripe: 'stripe',
   'cloudflare-r2': 'cloudflare-r2',
   resend: 'resend',
-  environment: 'vercel',
-  deploy: 'vercel',
-  verify: 'vercel',
   migrations: 'neon',
 };
 
+/** Which hosts a project deploys to; decides who to blame for the deploy steps. */
+export interface Hosts {
+  website: boolean;
+  backend: boolean;
+}
+
+export function hostsOf(config: VibeConfig): Hosts {
+  return { website: config.deployment.provider === 'vercel', backend: Boolean(config.backend) };
+}
+
+function failedLabel(step: string, hosts: Hosts): string {
+  if (step === 'deploy') {
+    return hosts.website && hosts.backend ? 'the deployment' : hosts.website ? 'the Vercel deployment' : 'the Render deployment';
+  }
+  return FAILED[step] ?? 'the last step';
+}
+
+/** The provider behind a step; the deploy-wide steps belong to the website host, else the backend host. */
+function stepProvider(step: string, hosts: Hosts): ProviderId | undefined {
+  if (step === 'environment' || step === 'deploy' || step === 'verify') return hosts.website ? 'vercel' : 'render';
+  return STEP_PROVIDER[step];
+}
+
 /** Which success is most reassuring to mention first. */
-const HEADLINE_ORDER = ['neon', 'cloudflare-r2', 'stripe', 'vercel', 'github', 'resend', 'environment', 'migrations'];
+const HEADLINE_ORDER = ['neon', 'cloudflare-r2', 'stripe', 'vercel', 'render', 'github', 'resend', 'environment', 'migrations'];
 
 /**
  * "The database was created successfully, but the Vercel deployment failed."
  * Names the single most important thing that worked, and counts the rest.
  */
-export function describeAttempt(attempt: DeployAttemptState | undefined): string[] {
+export function describeAttempt(
+  attempt: DeployAttemptState | undefined,
+  hosts: Hosts = { website: true, backend: false },
+): string[] {
   if (!attempt?.failedStep) return ['The deployment did not finish.'];
 
   const achieved = attempt.completedSteps.filter((step) => step in ACHIEVED);
-  const failed = FAILED[attempt.failedStep] ?? 'the last step';
+  const failed = failedLabel(attempt.failedStep, hosts);
 
   if (achieved.length === 0) return [`It stopped at ${failed}, before anything was set up.`];
 
@@ -126,15 +152,17 @@ export async function runRecovery(
   projectRoot: string,
   error: unknown,
   attempt: DeployAttemptState | undefined,
+  config: VibeConfig,
 ): Promise<RecoveryDecision> {
-  const stepProvider = attempt?.failedStep ? STEP_PROVIDER[attempt.failedStep] : undefined;
-  const friendly = explainError(error, stepProvider);
-  const provider = friendly.provider ?? stepProvider;
+  const hosts = hostsOf(config);
+  const failedProvider = attempt?.failedStep ? stepProvider(attempt.failedStep, hosts) : undefined;
+  const friendly = explainError(error, failedProvider);
+  const provider = friendly.provider ?? failedProvider;
 
   blank();
   say(colors.yellow(colors.bold('⚠️  Deployment stopped')));
   blank();
-  for (const line of describeAttempt(attempt)) say(line);
+  for (const line of describeAttempt(attempt, hosts)) say(line);
   blank();
   say(reassurance(attempt));
 
@@ -159,7 +187,7 @@ export async function runRecovery(
         ...(provider && friendly.kind === 'build'
           ? [{ value: 'open' as const, label: `🌐 Open ${name}` }]
           : []),
-        ...(provider && provider !== 'vercel' && provider !== 'github' && needsReconnect
+        ...(provider && provider !== 'vercel' && provider !== 'render' && provider !== 'github' && needsReconnect
           ? [{ value: 'skip' as const, label: `Skip ${name} and retry without it` }]
           : []),
         { value: 'stop', label: '🛑 Stop' },

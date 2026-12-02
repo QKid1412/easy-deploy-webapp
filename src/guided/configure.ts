@@ -185,6 +185,34 @@ export async function askServices(
   };
 }
 
+/** "📈 Visitor stats" - Vercel Web Analytics, recommended (on by default). */
+export async function askAnalytics(preset = true): Promise<boolean> {
+  blank();
+  say(colors.dim('━'.repeat(40)));
+  say(colors.bold('📈 Visitor stats'));
+  blank();
+  say('Would you like to see how many people visit your site,');
+  say('and which pages they look at?');
+  blank();
+  say(colors.dim('Uses Vercel Web Analytics; the stats appear in your Vercel dashboard.'));
+  say(colors.dim('━'.repeat(40)));
+
+  const answer = await ui.select<'yes' | 'no'>({
+    message: 'Turn on visitor stats?',
+    options: [
+      { value: 'yes', label: 'Yes', hint: 'Recommended' },
+      { value: 'no', label: 'No' },
+    ],
+    initialValue: preset ? 'yes' : 'no',
+    fallback: preset ? 'yes' : 'no',
+  });
+  if (answer === 'yes') {
+    blank();
+    say("✓ I'll turn on Vercel Web Analytics and add it to your app.");
+  }
+  return answer === 'yes';
+}
+
 /**
  * "Your app appears to sell products" - creates the Stripe product
  * definition from three plain questions. Products are matched by a stable
@@ -252,6 +280,8 @@ export interface WriteOptions {
   advancedSettings?: boolean;
   current?: VibeConfig;
   products?: StripeProduct[] | null;
+  /** Vercel Web Analytics; unset keeps the current setting (default on). */
+  analytics?: boolean;
 }
 
 /** Builds and writes vibe.config.ts for a service selection. */
@@ -264,6 +294,7 @@ export async function saveProjectConfig(
   const config = await buildConfig(projectRoot, analysis.detection, services, {
     interactive: options.advancedSettings ?? false,
     current: options.current,
+    analytics: options.analytics,
   });
 
   if (options.products && options.products.length > 0 && config.payments) {
@@ -309,6 +340,12 @@ export async function customize(
     services = await askServices(analysis, current?.services ?? analysis.services);
   }
 
+  // The technical wizard asks about analytics itself.
+  const analytics =
+    how === 'questions' && (current?.deployment.provider ?? analysis.detection.hosting) === 'vercel'
+      ? await askAnalytics(current?.deployment.analytics ?? true)
+      : undefined;
+
   let products: StripeProduct[] | null = null;
   const hasProducts = (current?.payments?.stripe.products.length ?? 0) > 0;
   if (services.payments === 'stripe' && analysis.sellsProducts && !hasProducts) {
@@ -319,6 +356,7 @@ export async function customize(
     advancedSettings: how === 'advanced',
     current,
     products,
+    analytics,
   });
 }
 

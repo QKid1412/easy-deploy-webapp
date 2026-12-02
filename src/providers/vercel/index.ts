@@ -238,6 +238,16 @@ class VercelProvider implements Provider {
         title: known ? `Reuse Vercel project "${name}"` : `Link or create Vercel project "${name}"`,
         detail: known ? `Project id: ${known}` : 'An existing project with this name is reused.',
       },
+      ...(context.config.deployment.analytics
+        ? [
+            {
+              provider: 'vercel' as const,
+              kind: context.state.vercel?.analyticsEnabled ? ('reuse' as const) : ('update' as const),
+              title: context.state.vercel?.analyticsEnabled ? 'Web Analytics already on' : 'Turn on Web Analytics',
+              detail: 'Visitor and page-view stats in the Vercel dashboard. Set deployment.analytics to false to skip.',
+            },
+          ]
+        : []),
       {
         provider: 'vercel',
         kind: 'update',
@@ -315,6 +325,32 @@ class VercelProvider implements Provider {
         productionUrl: url ?? state.vercel?.productionUrl,
       };
     });
+
+    await this.enableAnalytics(context, client, project.id);
+  }
+
+  /**
+   * Turns on Web Analytics once. Never fails the deploy: analytics is a
+   * nice-to-have, and the dashboard's Enable button does the same thing.
+   */
+  private async enableAnalytics(
+    context: DeploymentContext,
+    client: Awaited<ReturnType<typeof vercelClient>>['client'],
+    projectId: string,
+  ): Promise<void> {
+    if (!context.config.deployment.analytics || context.state.vercel?.analyticsEnabled) return;
+    try {
+      await client.setWebAnalytics(projectId, true);
+      logger.success('Web Analytics turned on');
+      await context.saveState((state) => {
+        state.vercel = { ...state.vercel, analyticsEnabled: true };
+      });
+    } catch (error) {
+      logger.warn(
+        `Couldn't turn on Web Analytics automatically (${error instanceof Error ? error.message : String(error)}). ` +
+          'Turn it on in the Vercel dashboard: your project → Analytics → Enable.',
+      );
+    }
   }
 
   /** Vercel itself contributes only the public site URL. */
