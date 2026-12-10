@@ -491,7 +491,7 @@ class MyProvider implements Provider {
   readonly title = 'My Provider';
   readonly category = 'storage';
   readonly docsUrl = 'https://…';
-  readonly summary = 'One line shown by `vibe-deploy services`.';
+  readonly summary = 'One line shown by `vibe-deploy services` (status).';
 
   async authenticate(options: SetupOptions) {
     const apiKey = await ui.password({ message: 'API Key', envVar: 'MY_API_KEY' });
@@ -517,8 +517,8 @@ it) and to `PROVIDER_GUIDES` in `src/guide/catalog.ts`.
 **3. Extend the schema** in `src/config/schema.ts` for its `services` value
 and any per-project settings.
 
-Commands that iterate the registry (`setup --classic`, `deploy`, `doctor`,
-`status`, `services`, `credentials`, `logout`) then pick it up.
+Commands that iterate the registry (`credentials`, `setup`, `deploy`,
+`doctor`, `status`) then pick it up.
 
 Rules:
 

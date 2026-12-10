@@ -1,20 +1,20 @@
 /**
- * `vibe-deploy setup` - the one-time, per-machine configuration flow.
+ * `vibe-deploy setup` - the one-time, per-machine configuration flow: a
+ * first-run shortcut into `credentials`. The guided wizard is in
+ * src/guided/accounts.ts; this is the compact flow (flags, Advanced Mode, CI).
  *
- * Walks through every provider the user selects, validates each credential
- * against the live API, and stores it in the OS keychain. Run once; every
- * future project reuses the result.
+ * Walks through every provider the user selects; each is validated against
+ * the live API and stored in the OS keychain by addConnections(), the same
+ * code `credentials --add` runs. Run once; every future project reuses it.
  */
 import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
-import { updateGlobalConfig } from '../../config/global.js';
 import { listConfiguredProviders } from '../../credentials/manager.js';
 import { getBackend, isUsingFallbackStore } from '../../credentials/store.js';
 import { EncryptedFileBackend } from '../../credentials/backends/encrypted-file.js';
 import type { ProviderId } from '../../credentials/types.js';
-import { allProviders, getProvider } from '../../providers/registry.js';
-import { CancelledError, errorMessage, isVibeError } from '../../utils/errors.js';
-import { VERSION } from '../version.js';
+import { allProviders } from '../../providers/registry.js';
+import { addConnections, knownProviders } from './credentials.js';
 
 export interface SetupOptions {
   /** Configure only these providers. */
@@ -61,15 +61,9 @@ export async function setupCommand(options: SetupOptions = {}): Promise<number> 
   let selected: ProviderId[];
 
   if (options.only && options.only.length > 0) {
-    const unknown = options.only.filter(
-      (id) => !providers.some((provider) => provider.id === id),
-    );
-    if (unknown.length > 0) {
-      logger.failure(`Unknown provider(s): ${unknown.join(', ')}`);
-      logger.print(`  Available: ${providers.map((provider) => provider.id).join(', ')}`);
-      return 1;
-    }
-    selected = options.only as ProviderId[];
+    const known = knownProviders(options.only);
+    if (!known) return 1;
+    selected = known;
   } else {
     selected = await ui.multiselect<ProviderId>({
       message: 'Select providers',
@@ -102,41 +96,8 @@ export async function setupCommand(options: SetupOptions = {}): Promise<number> 
     });
   }
 
-  // --- Configure each ------------------------------------------------------
-  const succeeded: ProviderId[] = [];
-  const failed: Array<{ id: ProviderId; message: string }> = [];
-
-  for (const id of selected) {
-    const provider = getProvider(id);
-
-    try {
-      await provider.authenticate({
-        reconfigure,
-        skipValidation: options.offline ?? false,
-      });
-      succeeded.push(id);
-    } catch (error) {
-      if (error instanceof CancelledError) throw error;
-
-      logger.print('');
-      logger.failure(`${provider.title} setup failed`);
-      if (isVibeError(error)) {
-        if (error.reason) logger.print(`  ${error.reason}`);
-        for (const line of error.fix) logger.print(`  ${colors.dim(line)}`);
-      } else {
-        logger.print(`  ${errorMessage(error)}`);
-      }
-
-      failed.push({ id, message: errorMessage(error) });
-
-      const keepGoing = await ui.confirm({
-        message: 'Continue with the remaining providers?',
-        initialValue: true,
-        fallback: true,
-      });
-      if (!keepGoing) break;
-    }
-  }
+  // --- Configure each (the same code as `credentials --add`) ---------------
+  const { succeeded, failed } = await addConnections(selected, { reconfigure, offline: options.offline });
 
   // --- Summary -------------------------------------------------------------
   logger.heading('Setup Summary');
@@ -151,15 +112,6 @@ export async function setupCommand(options: SetupOptions = {}): Promise<number> 
     } else {
       logger.skipped(`${provider.title} ${colors.dim('(skipped)')}`);
     }
-  }
-
-  if (succeeded.length > 0) {
-    await updateGlobalConfig((config) => {
-      config.setupCompletedAt = new Date().toISOString();
-      config.cliVersion = VERSION;
-      config.defaults.services = [...new Set([...config.defaults.services, ...succeeded])];
-      return config;
-    });
   }
 
   logger.print('');

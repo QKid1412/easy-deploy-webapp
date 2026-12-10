@@ -99,9 +99,9 @@ offers **⏪ Go back to the previous version**.
 
 ## "Google can't find my site"
 
-1. Run `vibe-deploy seo-check`. The most common cause is a `robots.txt` that
-   says `Disallow: /`.
-2. No sitemap? `vibe-deploy seo-check --fix` creates one.
+1. Run `vibe-deploy marketing-check --only seo`. The most common cause is a
+   `robots.txt` that says `Disallow: /`.
+2. No sitemap? `vibe-deploy marketing-check --only seo --fix` creates one.
 3. New sites take days to weeks to appear. Adding the site to
    [Google Search Console](https://search.google.com/search-console) and
    submitting the sitemap speeds it up. See [SEO_SETUP.md](SEO_SETUP.md).

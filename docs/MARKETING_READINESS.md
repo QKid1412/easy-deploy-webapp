@@ -7,9 +7,13 @@ they pay, and is it ready to share?
 vibe-deploy marketing-check            # report only, changes nothing
 vibe-deploy marketing-check --fix      # offer safe fixes, one at a time
 vibe-deploy marketing-check --verify   # also check the live site and email domain
-vibe-deploy seo-check [--fix]          # Discovery only
+vibe-deploy marketing-check --only seo # some areas only: seo, analytics, email, payments, launch
 vibe-deploy analytics-check [--verify] # Analytics only, then connect a provider
 ```
+
+`--only` takes a comma-separated list; the area ids (`discovery`,
+`engagement`, `monetization`, `distribution`) work too. The old
+`seo-check [--fix]` still runs `--only seo`.
 
 Also in the main menu as **📈 Marketing readiness**. `--json` prints the
 report as JSON (score, framework, checks with id/status/advice, and
@@ -120,13 +124,13 @@ The check reads the project folder, `vibe.config.ts` and
 2. Ask Resend for the status of `email.resend.domain`, with the key already
    in your keychain.
 
-`analytics-check --verify` does only the first; `seo-check` has no `--verify`.
+`analytics-check --verify` does only the first.
 
 ## Fixes
 
 `--fix` lists the fixes that apply, shows each change as a diff, and asks
-**Apply / Skip this one / Cancel** for each. `seo-check --fix` offers only
-the Discovery fixes. Paths are inside the website folder
+**Apply / Skip this one / Cancel** for each. With `--only`, only the fixes
+for those areas are offered. Paths are inside the website folder
 (`deployment.rootDirectory`), except the launch kit.
 
 | Fix | Offered when | Creates |

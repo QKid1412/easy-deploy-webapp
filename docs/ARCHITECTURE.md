@@ -19,12 +19,14 @@ Per-provider behaviour: [PROVIDERS.md](PROVIDERS.md). Variables:
 
 ```text
 src/
-  cli/              commander wiring (index.ts)
-    commands/       setup, init, deploy, rollback, status, doctor, services,
-                    env, secrets, privacy, credentials, logout
+  cli/              entry point (index.ts), commander wiring (program.ts)
+    commands/       setup, init, deploy, rollback, status, doctor, env,
+                    secrets, privacy, credentials (add/remove; setup and
+                    logout call it)
   core/             logger, interactive UI kit, paths, mode, browser opener
   config/           vibe.config.ts schema, loader, generator, global prefs
-  credentials/      secret store: backends + typed manager, project secrets
+  credentials/      secret store: backends + typed manager, project secrets,
+                    the connection test (connections.ts)
     backends/       macOS Keychain, Windows DPAPI, libsecret, encrypted file
   detection/        inspects a project to propose a configuration
   environment/      environment variable manifest + validation
@@ -55,7 +57,7 @@ interface Provider {
   title: string;
   category: 'scm' | 'hosting' | 'database' | 'payments' | 'storage' | 'email';
   docsUrl: string;
-  summary: string;                              // shown by `services`
+  summary: string;                              // shown by `services` (status)
 
   authenticate(options): Promise<void>;        // interactive, one-time
   validate(): Promise<ValidationResult>;       // cheap health check, never mutates
@@ -67,8 +69,8 @@ interface Provider {
 }
 ```
 
-The engine never special-cases a provider: `setup`, `doctor`, `status`,
-`services`, `--dry-run` and `deploy` iterate the registry. Adding a provider
+The engine never special-cases a provider: `credentials` (and `setup`),
+`doctor`, `status`, `--dry-run` and `deploy` iterate the registry. Adding a provider
 is one directory plus one line in `src/providers/registry.ts`, whose order is
 the deployment order.
 
@@ -194,7 +196,7 @@ step, no breakage when Node changes its ABI.
 One JSON record per provider. A non-secret index at
 `~/.vibe-deploy/credentials.index.json` answers "which providers are
 configured?" without unlocking the keychain, which would otherwise pop an OS
-dialog on every `vibe-deploy services`.
+dialog on every `vibe-deploy status`.
 
 ## Output
 

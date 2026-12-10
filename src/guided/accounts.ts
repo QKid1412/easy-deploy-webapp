@@ -18,16 +18,15 @@ import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
 import { openUrl } from '../core/browser.js';
-import { updateGlobalConfig } from '../config/global.js';
 import { listConfiguredProviders, readIndex } from '../credentials/manager.js';
 import { isUsingFallbackStore } from '../credentials/store.js';
 import { printFallbackStoreNotice } from '../cli/commands/setup.js';
+import { recordConnected } from '../cli/commands/credentials.js';
 import type { ProviderId } from '../credentials/types.js';
 import { allProviders, getProvider } from '../providers/registry.js';
 import { CancelledError } from '../utils/errors.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { explainError } from '../guide/friendly-errors.js';
-import { VERSION } from '../cli/version.js';
 import { blank, done, renderFriendlyError, rule, say, todo } from './shared.js';
 
 /** The order accounts are set up in: code, hosting, then the extras. */
@@ -342,14 +341,7 @@ export async function runAccountSetup(options: AccountSetupOptions = {}): Promis
   const connected = targets.filter((id) => outcomes.get(id) === 'connected');
   const skipped = targets.filter((id) => outcomes.get(id) !== 'connected');
 
-  if (connected.length > 0) {
-    await updateGlobalConfig((config) => {
-      config.setupCompletedAt = config.setupCompletedAt ?? new Date().toISOString();
-      config.cliVersion = VERSION;
-      config.defaults.services = [...new Set([...config.defaults.services, ...connected])];
-      return config;
-    });
-  }
+  await recordConnected(connected);
 
   const after = await renderChecklist();
   const complete = all.every((id) => after.has(id));

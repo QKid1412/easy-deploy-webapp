@@ -1,7 +1,8 @@
 /**
- * `vibe-deploy marketing-check` (and its focused views `seo-check` and
- * `analytics-check`): the readiness report, safe fixes, and connecting
- * analytics providers.
+ * `vibe-deploy marketing-check [--only <areas>]` (`seo-check` is an alias for
+ * `--only seo`) and `analytics-check`: the readiness report, safe fixes, and
+ * connecting analytics providers. The main menu's "📈 Marketing readiness"
+ * runs the same marketingCheckCommand().
  *
  * Checking never deploys and never changes anything. `--fix` shows every
  * change before making it and can be cancelled; `analytics-check` writes only
@@ -19,12 +20,14 @@ import { runReadiness, type ReadinessOptions, type ReadinessReport } from '../ma
 import { applyFix, lineDiff, planFix, type FixPlan } from '../marketing/fixes.js';
 import { ANALYTICS_PROVIDERS, type ConfigurableProvider } from '../marketing/analytics.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
-import type { Area, MarketingCheck } from '../marketing/types.js';
+import { AREA_TITLES, type Area, type MarketingCheck } from '../marketing/types.js';
 import { blank, caution, done, say } from './shared.js';
 
 export interface MarketingCheckOptions {
   cwd: string;
   areas?: Area[];
+  /** `--only`: comma-separated area names (see AREA_NAMES); replaces `areas`. */
+  only?: string;
   /** Plan and apply safe fixes. */
   fix?: boolean;
   /** Allow network checks (own live site, Resend domain status). */
@@ -54,7 +57,44 @@ const PLAIN_INTRO: Partial<Record<Area, string>> = {
   distribution: 'Is your app easy to share and ready to launch?',
 };
 
-export function renderReport(report: ReadinessReport, title = 'MARKETING READINESS'): void {
+/** The name `--only` shows for each area; the area id is accepted too. */
+export const AREA_NAMES: Record<Area, string> = {
+  discovery: 'seo',
+  analytics: 'analytics',
+  engagement: 'email',
+  monetization: 'payments',
+  distribution: 'launch',
+};
+
+/** "seo,email" -> ['discovery', 'engagement']; unknown names are returned separately. */
+export function parseAreas(value: string): { areas: Area[]; unknown: string[] } {
+  const byName = new Map<string, Area>();
+  for (const [area, name] of Object.entries(AREA_NAMES) as Array<[Area, string]>) {
+    byName.set(name, area);
+    byName.set(area, area);
+  }
+  const areas: Area[] = [];
+  const unknown: string[] = [];
+  for (const raw of value.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean)) {
+    const area = byName.get(raw);
+    if (!area) unknown.push(raw);
+    else if (!areas.includes(area)) areas.push(area);
+  }
+  return { areas, unknown };
+}
+
+/** The command that reruns this report with fixes, e.g. `marketing-check --only seo --fix`. */
+function fixCommand(areas: Area[] | undefined): string {
+  const only = areas && areas.length > 0 && areas.length < Object.keys(AREA_NAMES).length ? ` --only ${areas.map((area) => AREA_NAMES[area]).join(',')}` : '';
+  return `vibe-deploy marketing-check${only} --fix`;
+}
+
+function defaultTitle(areas: Area[] | undefined): string {
+  if (!areas || areas.length !== 1) return 'MARKETING READINESS';
+  return areas[0] === 'discovery' ? 'SEO READINESS' : `${AREA_TITLES[areas[0]].toUpperCase()} READINESS`;
+}
+
+export function renderReport(report: ReadinessReport, title = 'MARKETING READINESS', areas?: Area[]): void {
   blank();
   say(colors.bold(`VIBE DEPLOY — ${title}`));
   if (isAdvanced()) {
@@ -89,7 +129,7 @@ export function renderReport(report: ReadinessReport, title = 'MARKETING READINE
   if (report.recommendations.some((check) => check.fix)) {
     blank();
     say('Run:');
-    say(colors.cyan(`vibe-deploy ${title === 'SEO READINESS' ? 'seo-check' : 'marketing-check'} --fix`));
+    say(colors.cyan(fixCommand(areas)));
   }
   blank();
   say(colors.dim('[✓] ready  [!] needs attention  [?] configured, not verified  [ ] optional'));
@@ -177,23 +217,42 @@ async function runFixes(report: ReadinessReport, config: VibeConfig | null, opti
   blank();
 }
 
+/** Runs and prints (or prints as JSON) the report. Null when `--only` was invalid - already explained. */
+async function checkAndReport(options: MarketingCheckOptions): Promise<ReadinessReport | null> {
+  let areas = options.areas;
+  if (options.only !== undefined) {
+    const parsed = parseAreas(options.only);
+    if (parsed.unknown.length > 0 || parsed.areas.length === 0) {
+      logger.failure(`Unknown --only value: ${parsed.unknown.join(', ') || '(empty)'}`);
+      const valid = (Object.entries(AREA_NAMES) as Array<[Area, string]>).map(([area, name]) => (area === name ? name : `${name} (${area})`));
+      logger.print(`  Valid: ${valid.join(', ')}`);
+      return null;
+    }
+    areas = parsed.areas;
+  }
+
+  const report = await runReadiness(options.cwd, { areas, verify: options.verify, ...options.readiness });
+  if (options.json) logger.json(reportJson(report));
+  else renderReport(report, options.title ?? defaultTitle(areas), areas);
+  return report;
+}
+
+async function fixReport(report: ReadinessReport, options: MarketingCheckOptions): Promise<void> {
+  const loaded = await loadConfig(options.cwd).catch(() => null);
+  await runFixes(report, loaded?.config ?? null, options);
+}
+
 export async function marketingCheckCommand(options: MarketingCheckOptions): Promise<number> {
-  const report = await runReadiness(options.cwd, { areas: options.areas, verify: options.verify, ...options.readiness });
-  if (options.json) {
-    logger.json(reportJson(report));
-    return 0;
-  }
-  renderReport(report, options.title);
-  if (options.fix) {
-    const loaded = await loadConfig(options.cwd).catch(() => null);
-    await runFixes(report, loaded?.config ?? null, options);
-  }
+  const report = await checkAndReport(options);
+  if (!report) return 1;
+  if (options.fix && !options.json) await fixReport(report, options);
   return 0;
 }
 
-/** "📈 Marketing readiness" from the main menu: the report, then what to do about it. */
+/** "📈 Marketing readiness" from the main menu: the same report and fixes as the command. */
 export async function runMarketingMenu(cwd: string): Promise<void> {
-  await marketingCheckCommand({ cwd });
+  const report = await checkAndReport({ cwd });
+  if (!report) return;
   const choice = await ui.select<'fix' | 'analytics' | 'back'>({
     message: 'What next?',
     options: [
@@ -205,9 +264,7 @@ export async function runMarketingMenu(cwd: string): Promise<void> {
     fallback: 'back',
   });
   if (choice === 'fix') {
-    const report = await runReadiness(cwd);
-    const loaded = await loadConfig(cwd).catch(() => null);
-    await runFixes(report, loaded?.config ?? null, { cwd });
+    await fixReport(report, { cwd });
   } else if (choice === 'analytics') {
     await analyticsSetupCommand({ cwd });
   }

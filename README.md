@@ -87,12 +87,12 @@ everything.
 | `vibe-deploy setup` | Connect your accounts (once per computer) |
 | `vibe-deploy explain` | What does my app need? Changes nothing |
 | `vibe-deploy deploy` | Put this app online |
-| `vibe-deploy status` | Is my app live? When did it last deploy? |
+| `vibe-deploy status` | Is my app live? When did it last deploy? Which services does it use, and are they connected? |
 | `vibe-deploy rollback` | Site broke after a deploy? Put the previous version back (asks first; the database stays as it is) |
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Values your app needs that no provider supplies (e.g. an AI key), kept in the OS secure store |
 | `vibe-deploy privacy` | Check what a push would publish (files and history); pushes nothing |
-| `vibe-deploy marketing-check [--fix] [--verify]` | Can people find it, can you measure it, can it email and take payments? `--fix` offers safe fixes one by one |
+| `vibe-deploy marketing-check [--only seo,analytics,email,payments,launch] [--fix] [--verify]` | Can people find it, can you measure it, can it email and take payments? `--fix` offers safe fixes one by one |
 | `vibe-deploy help [topic]` | Plain-English answers: `help stripe`, `help "api key"` |
 | `vibe-deploy mode [beginner\|advanced]` | Plain English (default), or show ids, variable names and raw logs |
 
@@ -106,26 +106,25 @@ Advanced and scripting:
 | `vibe-deploy deploy --preview` | Deploy a preview instead of production |
 | `vibe-deploy deploy --provision-only` | Set up services and env vars; skip build and deploy |
 | `vibe-deploy deploy --force` | Apply destructive migrations without the typed confirmation |
-| `vibe-deploy setup --only stripe,resend` | Configure only these providers |
-| `vibe-deploy setup --classic \| --reconfigure \| --offline` | Compact flow / redo configured providers / skip live validation |
+| `vibe-deploy setup --only stripe,resend \| --reconfigure \| --offline` | Compact setup (also what `--advanced` or no TTY runs): only these providers / redo configured ones / skip live validation |
 | `vibe-deploy rollback [--to <id\|url>] [--dry-run] [--yes]` | Website and backend back to the version before the current one; `--to` names one Vercel deployment (id or URL) or Render deploy (`dep-…`), and only that host goes back. Non-interactive needs `--yes` |
 | `vibe-deploy rollback --database` | Also restore the production database from the newest pre-migration backup (type `RESTORE PRODUCTION DATABASE`; non-interactive: `--yes --confirm-database-restore`) |
 | `vibe-deploy status --offline` | Local state only, no API calls |
-| `vibe-deploy doctor` | Diagnose the toolchain and every credential |
-| `vibe-deploy services` | Supported services and their state |
+| `vibe-deploy doctor` | Check the toolchain, then test every connection |
 | `vibe-deploy env [list\|pull\|example\|push] [--app web\|backend] [--target development\|preview\|production]` | Inspect or write one app's environment variables (values masked; `pull` writes `.env.local`) |
-| `vibe-deploy credentials show\|test [--provider <id>]` | Which providers are configured / validate each against its API |
-| `vibe-deploy seo-check [--fix]` | Search and AI discovery checks only |
+| `vibe-deploy credentials show\|test [--provider <id>]` | Which providers are configured / validate each against its API (`--test` works too) |
+| `vibe-deploy credentials --add <ids> \| --remove <ids> \| --remove-all [--force]` | Connect or reconnect / remove stored credentials (asks you to type `REMOVE`; project secrets are kept). `logout [ids...] [--all]` does the same removal |
 | `vibe-deploy analytics-check [--verify]` | Analytics checks; connect PostHog, GA4 or Clarity |
-| `vibe-deploy logout [providers...] [--all] [--force]` | Remove stored provider credentials (asks you to type `REMOVE`); project secrets are kept |
 
-`vibe-deploy help <command>` lists a command's flags.
+`vibe-deploy help <command>` lists a command's flags. Old names still run
+but are not listed: `seo-check` is `marketing-check --only seo`, `services`
+is the Services section of `status`, `setup --classic` is `--advanced setup`.
 
 Global flags: `--yes`, `--advanced`, `--beginner`, `--json`, `--quiet`,
 `--debug`, `--cwd <path>`. `--yes`, `--json`, a non-TTY stdin, `CI=true` or
 `VIBE_DEPLOY_NON_INTERACTIVE=1` makes a run non-interactive: no menus,
 prompts take their defaults, and errors use the *what / why / fix* format.
-`deploy`, `init` and `status` are guided only in Beginner Mode at a terminal;
+`setup`, `deploy`, `init` and `status` are guided only in Beginner Mode at a terminal;
 otherwise they run the classic pipeline, which is what CI should use. See
 [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md) for every
 variable Vibe Deploy reads.

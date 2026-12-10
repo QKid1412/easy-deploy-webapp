@@ -170,7 +170,8 @@ production data with a pre-migration backup only after you type
 also need `--confirm-database-restore`. The replaced data is kept in a Neon
 branch, never deleted.
 
-**Credential removal.** `vibe-deploy logout` asks you to type `REMOVE` unless
+**Credential removal.** `vibe-deploy credentials --remove` (and its `logout`
+shortcut, and the menu) asks you to type `REMOVE` unless
 `--force` is passed (`--yes` is not enough). It deletes the local copy of
 provider credentials only - revoke tokens in each provider's dashboard.
 

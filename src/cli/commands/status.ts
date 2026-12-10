@@ -1,18 +1,26 @@
 /**
- * `vibe-deploy status` - local state, remote state, and production health.
+ * `vibe-deploy status` - local state, the services the project uses, and
+ * production health. `vibe-deploy services` (a hidden alias) prints the
+ * Services section for every supported service.
+ *
+ * serviceStatuses() and productionTarget() are shared with the guided status
+ * screen (src/guided/status-view.ts); the live connection test is the one
+ * `credentials --test` runs.
  */
 import { join } from 'node:path';
 import { logger, colors } from '../../core/logger.js';
-import { requireConfig } from '../../config/load.js';
-import { readState } from '../../deployment/state.js';
+import { loadConfig, requireConfig } from '../../config/load.js';
+import type { VibeConfig } from '../../config/schema.js';
+import { readState, type ProjectState } from '../../deployment/state.js';
 import { verifyDeployment } from '../../deployment/verify.js';
 import { listConfiguredProviders } from '../../credentials/manager.js';
-import { enabledProviders } from '../../providers/registry.js';
+import type { ProviderId } from '../../credentials/types.js';
+import { allProviders, enabledProviders } from '../../providers/registry.js';
 import { pathExists } from '../../utils/fs.js';
 import { readGitState } from '../../utils/git.js';
 import { detectDrizzle } from '../../migrations/drizzle.js';
-import { errorMessage } from '../../utils/errors.js';
 import { describeRollback } from '../../deployment/rollback.js';
+import { checkConnections } from '../../credentials/connections.js';
 
 export interface StatusOptions {
   cwd: string;
@@ -20,6 +28,53 @@ export interface StatusOptions {
   /** Skip remote API calls. */
   offline?: boolean;
 }
+
+export interface ServiceStatus {
+  id: ProviderId;
+  title: string;
+  category: string;
+  summary: string;
+  docsUrl: string;
+  /** Connected (credentials stored) on this computer. */
+  configured: boolean;
+  /** Used by the project in this folder. */
+  enabledInProject: boolean;
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+  scm: 'Source control',
+  hosting: 'Hosting',
+  database: 'Database',
+  payments: 'Payments',
+  storage: 'Storage',
+  email: 'Email',
+};
+
+/** Every supported service: connected on this computer? used by this project? */
+export async function serviceStatuses(config: VibeConfig | null): Promise<ServiceStatus[]> {
+  const configured = new Set(await listConfiguredProviders());
+  const enabled = new Set(config ? enabledProviders(config).map((provider) => provider.id) : []);
+  return allProviders().map((provider) => ({
+    id: provider.id,
+    title: provider.title,
+    category: provider.category,
+    summary: provider.summary,
+    docsUrl: provider.docsUrl,
+    configured: configured.has(provider.id),
+    enabledInProject: enabled.has(provider.id),
+  }));
+}
+
+/** Where the app is live, and the path a health check asks for. A backend-only project is reached through its Render address. */
+export function productionTarget(config: VibeConfig, state: ProjectState): { url?: string; healthPath: string } {
+  const website = config.deployment.provider === 'vercel';
+  return {
+    url: website ? state.vercel?.productionUrl : state.render?.url,
+    healthPath: website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/'),
+  };
+}
+
+const addHint = (id: string) => `not connected - run vibe-deploy credentials --add ${id}`;
 
 export async function statusCommand(options: StatusOptions): Promise<number> {
   const { config } = await requireConfig(options.cwd);
@@ -44,50 +99,27 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
     local.migrations = Boolean(drizzle.configPath);
   }
 
-  // --- Remote --------------------------------------------------------------
-  const configured = new Set(await listConfiguredProviders());
-  const providers = enabledProviders(config);
-  const remote: Array<{ id: string; title: string; ok: boolean; detail: string }> = [];
-
-  if (!options.offline) {
-    for (const provider of providers) {
-      if (!configured.has(provider.id)) {
-        remote.push({
-          id: provider.id,
-          title: provider.title,
-          ok: false,
-          detail: 'not configured - run vibe-deploy setup',
-        });
-        continue;
-      }
-
-      try {
-        const validation = await provider.validate();
-        remote.push({
-          id: provider.id,
-          title: provider.title,
-          ok: validation.ok,
-          detail: validation.ok ? (validation.account ?? 'connected') : (validation.error ?? 'failed'),
-        });
-      } catch (error) {
-        remote.push({ id: provider.id, title: provider.title, ok: false, detail: errorMessage(error) });
-      }
-    }
-  }
+  // --- Services: stored locally, then (online) tested live -----------------
+  const services = await serviceStatuses(config);
+  const used = services.filter((service) => service.enabledInProject);
+  const checks = options.offline ? [] : await checkConnections(used.map((service) => service.id));
+  const remote = checks.map((check) => ({
+    id: check.id,
+    title: check.title,
+    ok: check.ok,
+    detail: !check.configured ? addHint(check.id) : check.ok ? (check.account ?? 'connected') : (check.error ?? 'failed'),
+  }));
 
   // --- Production ----------------------------------------------------------
-  // A backend-only project is reached through its Render address.
-  const website = config.deployment.provider === 'vercel';
-  const url = website ? state.vercel?.productionUrl : state.render?.url;
+  const { url, healthPath } = productionTarget(config, state);
   let health: Awaited<ReturnType<typeof verifyDeployment>> | null = null;
-  if (url && !options.offline) {
-    health = await verifyDeployment(url, website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/'));
-  }
+  if (url && !options.offline) health = await verifyDeployment(url, healthPath);
 
   if (options.json) {
     logger.json({
       project: config.projectName,
       local,
+      services,
       remote,
       production: {
         url: url ?? null,
@@ -122,15 +154,14 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   }
 
   logger.print('');
-  logger.print(colors.bold('Remote'));
+  logger.print(colors.bold('Services'));
   logger.rule(16);
   if (options.offline) {
-    logger.skipped('Skipped (--offline)');
+    for (const service of used) renderCheck(service.title, service.configured, service.configured ? 'connected (not tested: --offline)' : addHint(service.id));
   } else {
-    for (const entry of remote) {
-      renderCheck(entry.title, entry.ok, entry.ok ? colors.dim(entry.detail) : entry.detail);
-    }
+    for (const entry of remote) renderCheck(entry.title, entry.ok, entry.detail);
   }
+  if (used.length === 0) logger.skipped('This project uses none of the supported services');
 
   logger.print('');
   logger.print(colors.bold('Production'));
@@ -154,6 +185,38 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
     }
   }
 
+  logger.print('');
+  return 0;
+}
+
+/**
+ * `vibe-deploy services`: every supported service, whether it is connected
+ * here and whether this project uses it. Local only; no API calls.
+ */
+export async function servicesCommand(options: { cwd: string; json?: boolean }): Promise<number> {
+  const loaded = await loadConfig(options.cwd).catch(() => null);
+  const services = await serviceStatuses(loaded?.config ?? null);
+
+  if (options.json) {
+    logger.json({ project: loaded?.config.projectName ?? null, providers: services });
+    return 0;
+  }
+
+  logger.heading('Services');
+  for (const service of services) {
+    const state = [service.configured ? 'connected' : 'not connected', loaded && service.enabledInProject ? 'used by this project' : null]
+      .filter(Boolean)
+      .join(', ');
+    const mark = service.configured ? colors.green('✓') : colors.dim('○');
+    logger.print(`${mark} ${service.title} ${colors.dim(`(${CATEGORY_LABELS[service.category] ?? service.category}) - ${state}`)}`);
+    logger.print(`    ${colors.dim(service.summary)}`);
+  }
+
+  logger.print('');
+  logger.print(
+    colors.dim(loaded ? `Project: ${loaded.config.projectName}` : 'No vibe.config.ts in this directory - run `vibe-deploy init` to configure a project.'),
+  );
+  logger.print(colors.dim('Connect one: vibe-deploy credentials --add <id>. Full project status: vibe-deploy status.'));
   logger.print('');
   return 0;
 }

@@ -1,6 +1,6 @@
 # SEO and AI Discovery
 
-`vibe-deploy seo-check [--fix]` runs the Discovery part of
+`vibe-deploy marketing-check --only seo [--fix]` runs the Discovery part of
 [marketing-check](MARKETING_READINESS.md), which explains statuses, scoring
 and fix rules.
 

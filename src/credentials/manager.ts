@@ -31,7 +31,7 @@ import { PROVIDER_IDS } from './types.js';
 
 const cache = new Map<ProviderId, unknown>();
 
-/** Clears the per-process credential cache (tests, and after `logout`). */
+/** Clears the per-process credential cache (tests, and after removing credentials). */
 export function clearCredentialCache(): void {
   cache.clear();
 }

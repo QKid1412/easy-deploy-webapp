@@ -8,14 +8,15 @@ npm install && npm run build && npm link
 vibe-deploy setup
 ```
 
-In an interactive terminal, `setup` runs the guided wizard. Any of these
-flags (or no TTY) runs the classic provider-by-provider flow instead:
+In an interactive terminal in Beginner Mode, `setup` runs the guided wizard.
+Any of these flags, Advanced Mode (`vibe-deploy --advanced setup`, which
+replaces `setup --classic`), or no TTY runs the compact provider-by-provider
+flow instead - the same code as `credentials --add`:
 
 ```bash
 vibe-deploy setup --only stripe,resend   # just these providers
 vibe-deploy setup --reconfigure          # redo already-configured providers
 vibe-deploy setup --offline              # skip live API validation
-vibe-deploy setup --classic              # classic flow, pick providers from a list
 ```
 
 Each credential is validated against the provider's API (unless `--offline`)
@@ -113,25 +114,29 @@ The Cloudflare API token is only used to turn on a bucket's managed public URL
 
 Setup lists your domains and warns when there are none: until a domain is
 verified you can only send from `onboarding@resend.dev`.
-`vibe-deploy credentials test` warns when the From address's domain is not
+`vibe-deploy credentials --test` warns when the From address's domain is not
 verified.
 
 ---
 
-## Checking and removing credentials
+## Managing connections
+
+`credentials` does everything, from a menu or with flags:
 
 ```bash
-vibe-deploy credentials          # menu: see, test, add, reconnect, remove
-vibe-deploy credentials show     # which providers, and where secrets live
-vibe-deploy credentials test     # validate each against its API
-vibe-deploy logout stripe resend # remove these (asks you to type REMOVE)
-vibe-deploy logout --all         # remove everything
+vibe-deploy credentials                       # menu: see, test, add, reconnect, remove
+vibe-deploy credentials show                  # which providers, and where secrets live
+vibe-deploy credentials --test                # validate each against its API (or: credentials test)
+vibe-deploy credentials --add stripe          # connect, or reconnect if already connected
+vibe-deploy credentials --remove stripe,resend # remove these (asks you to type REMOVE)
+vibe-deploy credentials --remove-all          # remove everything
 ```
 
-`credentials` never prints a secret value. `logout` deletes only the local
-copy (`--force` skips the confirmation); revoke tokens in each provider's
-dashboard. It keeps project secrets (`vibe-deploy secrets`): remove those in
-each project with `vibe-deploy secrets remove KEY`.
+`logout stripe resend` and `logout --all` are shortcuts for the two remove
+forms. `credentials` never prints a secret value. Removing deletes only the
+local copy (`--force` skips the confirmation); revoke tokens in each
+provider's dashboard. It keeps project secrets (`vibe-deploy secrets`):
+remove those in each project with `vibe-deploy secrets remove KEY`.
 
 ---
 

@@ -93,7 +93,7 @@ export interface Provider {
   readonly title: string;
   readonly category: ProviderCategory;
   readonly docsUrl: string;
-  /** Short line shown in `vibe-deploy services`. */
+  /** Short line shown in the Services section of `vibe-deploy status`. */
   readonly summary: string;
 
   /** Interactive credential configuration. Persists via the credential store. */
