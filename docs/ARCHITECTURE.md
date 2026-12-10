@@ -20,15 +20,16 @@ Per-provider behaviour: [PROVIDERS.md](PROVIDERS.md). Variables:
 ```text
 src/
   cli/              commander wiring (index.ts)
-    commands/       setup, init, deploy, status, doctor, services, env,
-                    secrets, privacy, credentials, logout
+    commands/       setup, init, deploy, rollback, status, doctor, services,
+                    env, secrets, privacy, credentials, logout
   core/             logger, interactive UI kit, paths, mode, browser opener
   config/           vibe.config.ts schema, loader, generator, global prefs
   credentials/      secret store: backends + typed manager, project secrets
     backends/       macOS Keychain, Windows DPAPI, libsecret, encrypted file
   detection/        inspects a project to propose a configuration
   environment/      environment variable manifest + validation
-  deployment/       plan, engine, per-project state, post-deploy verification
+  deployment/       plan, engine, per-project state, post-deploy verification,
+                    rollback (the one per-provider flow: see PROVIDERS.md)
   providers/        one directory per integration
     github/  vercel/  render/  neon/  stripe/  cloudflare-r2/  resend/
   privacy/          pre-push scan of files and git history; credential

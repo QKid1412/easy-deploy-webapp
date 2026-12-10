@@ -6,6 +6,7 @@ import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { loadConfig } from '../config/load.js';
 import { readState } from '../deployment/state.js';
+import { describeRollback } from '../deployment/rollback.js';
 import { verifyDeployment } from '../deployment/verify.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import { enabledProviders } from '../providers/registry.js';
@@ -50,6 +51,8 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   if (state.lastDeployAt) {
     say(`${colors.dim('Last deployed:')} ${timeAgo(state.lastDeployAt)} ${colors.dim(`(${state.lastDeployTarget ?? 'production'})`)}`);
   }
+  const rolledBack = describeRollback(state.lastRollback);
+  if (rolledBack) say(`${colors.dim('Rolled back:')}   ${colors.yellow(rolledBack)}`);
   blank();
 
   if (url && !options.offline) {

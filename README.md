@@ -88,6 +88,7 @@ everything.
 | `vibe-deploy explain` | What does my app need? Changes nothing |
 | `vibe-deploy deploy` | Put this app online |
 | `vibe-deploy status` | Is my app live? When did it last deploy? |
+| `vibe-deploy rollback` | Site broke after a deploy? Put the previous version back (asks first; the database stays as it is) |
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Values your app needs that no provider supplies (e.g. an AI key), kept in the OS secure store |
 | `vibe-deploy privacy` | Check what a push would publish (files and history); pushes nothing |
@@ -107,6 +108,8 @@ Advanced and scripting:
 | `vibe-deploy deploy --force` | Apply destructive migrations without the typed confirmation |
 | `vibe-deploy setup --only stripe,resend` | Configure only these providers |
 | `vibe-deploy setup --classic \| --reconfigure \| --offline` | Compact flow / redo configured providers / skip live validation |
+| `vibe-deploy rollback [--to <id\|url>] [--dry-run] [--yes]` | Website and backend back to the version before the current one; `--to` names one Vercel deployment (id or URL) or Render deploy (`dep-…`), and only that host goes back. Non-interactive needs `--yes` |
+| `vibe-deploy rollback --database` | Also restore the production database from the newest pre-migration backup (type `RESTORE PRODUCTION DATABASE`; non-interactive: `--yes --confirm-database-restore`) |
 | `vibe-deploy status --offline` | Local state only, no API calls |
 | `vibe-deploy doctor` | Diagnose the toolchain and every credential |
 | `vibe-deploy services` | Supported services and their state |

@@ -47,6 +47,18 @@ export interface NeonBranch {
   current_state?: string;
 }
 
+/** An asynchronous Neon job, e.g. the steps of a branch restore. */
+export interface NeonOperation {
+  id: string;
+  action?: string;
+  /** scheduling, running, finished, failed, error, cancelling, cancelled, skipped */
+  status: string;
+}
+
+/** Operation states after which nothing changes any more. */
+export const NEON_OPERATION_DONE = ['finished', 'skipped'];
+export const NEON_OPERATION_FAILED = ['failed', 'error', 'cancelled'];
+
 export interface NeonDatabase {
   id: number;
   name: string;
@@ -231,6 +243,33 @@ export class NeonClient {
       `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
       { nullOn: [404] },
     );
+  }
+
+  /**
+   * Restores `branchId` to the head of `sourceBranchId`. The branch keeps its
+   * id, name and compute (connection strings do not change); its state before
+   * the restore is kept as a new branch `preserveUnderName`, which also takes
+   * over the branch's children. Neon requires that name when the branch has
+   * children. Returns the restored branch and the operations to wait for.
+   */
+  async restoreBranch(input: {
+    projectId: string;
+    branchId: string;
+    sourceBranchId: string;
+    preserveUnderName: string;
+  }): Promise<{ branch: NeonBranch; operations: NeonOperation[] }> {
+    const response = await this.http.post<{ branch: NeonBranch; operations?: NeonOperation[] }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches/${encodeURIComponent(input.branchId)}/restore`,
+      { source_branch_id: input.sourceBranchId, preserve_under_name: input.preserveUnderName },
+    );
+    return { branch: response.branch, operations: response.operations ?? [] };
+  }
+
+  async getOperation(projectId: string, operationId: string): Promise<NeonOperation> {
+    const response = await this.http.get<{ operation: NeonOperation }>(
+      `projects/${encodeURIComponent(projectId)}/operations/${encodeURIComponent(operationId)}`,
+    );
+    return response.operation;
   }
 
   async listDatabases(projectId: string, branchId: string): Promise<NeonDatabase[]> {

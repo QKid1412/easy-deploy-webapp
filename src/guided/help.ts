@@ -15,6 +15,7 @@ const COMMANDS: Array<[string, string]> = [
   ['vibe-deploy explain', 'What does my app need?'],
   ['vibe-deploy deploy', 'Put this app online'],
   ['vibe-deploy status', 'Is my app live? When did it last deploy?'],
+  ['vibe-deploy rollback', 'My site broke after a deploy: go back to the previous version'],
   ['vibe-deploy credentials', 'See, test, add or remove connections'],
   ['vibe-deploy mode', 'Switch between Beginner and Advanced Mode'],
   ['vibe-deploy help <topic>', 'Explain something, e.g. help stripe'],

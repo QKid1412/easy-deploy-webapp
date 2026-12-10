@@ -24,6 +24,7 @@ import { VERSION } from './version.js';
 import { setupCommand } from './commands/setup.js';
 import { initCommand } from './commands/init.js';
 import { deployCommand } from './commands/deploy.js';
+import { rollbackCommand } from './commands/rollback.js';
 import { statusCommand } from './commands/status.js';
 import { doctorCommand } from './commands/doctor.js';
 import { servicesCommand } from './commands/services.js';
@@ -217,6 +218,31 @@ program
       provisionOnly: Boolean(options.provisionOnly),
       force: Boolean(options.force),
       yes: isYes(command),
+      json: isJson(command),
+    });
+  });
+
+// ---------------------------------------------------------------------------
+// rollback
+// ---------------------------------------------------------------------------
+
+program
+  .command('rollback')
+  .description('Put the app back to the previous working version')
+  .option('--to <deployment>', 'Go back to this Vercel deployment (id or URL) or Render deploy (dep-...)')
+  .option('--database', 'Also restore the production database from the latest backup (asks you to type a confirmation)')
+  .option('--confirm-database-restore', 'With --yes --database: approve the database restore without typing')
+  .option('--dry-run', 'Show what would go back, change nothing')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await rollbackCommand({
+      cwd,
+      to: options.to,
+      database: Boolean(options.database),
+      confirmDatabaseRestore: Boolean(options.confirmDatabaseRestore),
+      dryRun: Boolean(options.dryRun),
+      // Only an explicit --yes approves: a run that merely cannot ask is refused.
+      yes: Boolean(program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes),
       json: isJson(command),
     });
   });

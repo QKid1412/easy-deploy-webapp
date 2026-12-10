@@ -68,6 +68,21 @@ and every configured provider, and prints a fix for each problem. Add
 | `Cannot deploy without a build source` | No Vercel CLI and no GitHub repository: `npm i -g vercel`, or enable GitHub. |
 | `Could not verify the deployment: …` (warning) | The deploy worked, but neither `healthCheckPath` (default `/api/health`) nor `/` answered successfully. Open the URL and check Vercel's runtime logs. |
 | `<KEY> uses {{backend.url}}, which is not known yet` | The backend does not exist yet (a backend setting cannot use its own address on the first deploy). Deploy again. |
+| `The new version is built but not live yet` | Production was rolled back, so Vercel no longer moves it to new deployments, and promoting this one failed. `npx vercel promote <deployment-id>` (printed), or Vercel dashboard → Deployments → the newest → Promote. |
+
+## Rollback
+
+| Message | Cause → fix |
+| --- | --- |
+| `Nothing to roll back yet` | No deployment recorded in `.vibe-deploy/state.json` (another folder or computer, or never deployed). Roll back in the Vercel / Render dashboard instead. |
+| `Nothing to roll back to` | No earlier successful production version (or the `--to` id is unknown, not production, or already live). Fix and `vibe-deploy deploy`. |
+| `Rollback needs your confirmation` | Non-interactive run (`--json`, CI, no TTY) without `--yes`. Add `--yes`, or run `--dry-run` first. |
+| `Rollback failed: the website could not go back` | Vercel refused. On Hobby only the deployment just before the current one is allowed (leave `--to` out); a 409 means another rollback or promotion is running, so wait a minute. The fix list says what was already done. |
+| `Rollback failed: the backend could not go back` / `Render deploy … failed` | The old build is no longer kept, or it did not start. Read the Render logs at the printed link. |
+| `Database restore needs explicit confirmation` | `--database` without a terminal: add `--yes --confirm-database-restore`. |
+| `No database backup to restore` | No production backup recorded, or its Neon branch was deleted. Use Neon's history restore (console → branch → Backup & Restore), or leave `--database` out. |
+| `This backup cannot be restored safely by vibe-deploy` | The backup does not record the migrations before it. Restore by hand with the printed `neonctl` command, then delete `migrations` from `.vibe-deploy/state.json`. |
+| `Database restore failed` | Neon refused or did not finish (see the reason). Retry `vibe-deploy rollback --database`, or the printed `neonctl branches restore` command. |
 
 ## Render
 

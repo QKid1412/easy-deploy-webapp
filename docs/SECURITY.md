@@ -164,6 +164,12 @@ type `DELETE PRODUCTION DATA`. `migrations.allowDestructive` cannot be set to
 `true`. Non-interactive runs (including `--yes`) refuse; only `--force`
 proceeds.
 
+**Database restore.** `vibe-deploy rollback --database` replaces the live
+production data with a pre-migration backup only after you type
+`RESTORE PRODUCTION DATABASE`; `--yes` is not enough, and non-interactive runs
+also need `--confirm-database-restore`. The replaced data is kept in a Neon
+branch, never deleted.
+
 **Credential removal.** `vibe-deploy logout` asks you to type `REMOVE` unless
 `--force` is passed (`--yes` is not enough). It deletes the local copy of
 provider credentials only - revoke tokens in each provider's dashboard.

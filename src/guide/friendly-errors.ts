@@ -37,6 +37,8 @@ export type ErrorKind =
   | 'cli-missing'
   | 'migration-declined'
   | 'backup-failed'
+  | 'rollback-unavailable'
+  | 'rollback-failed'
   | 'environment'
   | 'config'
   | 'non-interactive'
@@ -122,6 +124,12 @@ export function classifyError(error: unknown): ErrorKind {
   }
   // Before plan-limit: a backup that hit Neon's branch limit needs its own advice.
   if (/database backup failed/.test(text)) return 'backup-failed';
+  // Before plan-limit too: Vercel's Hobby rollback limit says "upgrade".
+  if (/^(rollback failed|database restore failed)|not live yet/.test(message)) return 'rollback-failed';
+  if (/^(nothing to roll back|no database backup to restore|this backup cannot be restored|this backup is of a different)/.test(message)) {
+    return 'rollback-unavailable';
+  }
+  if (/needs (your|explicit) confirmation/.test(message)) return 'non-interactive';
   if (status === 402 || /quota|plan limit|limit reached|exceeded|upgrade your plan|payment required/.test(text)) {
     return 'plan-limit';
   }
@@ -325,6 +333,36 @@ export function explainError(error: unknown, providerHint?: ProviderId): Friendl
           : 'Try again. If it keeps failing, you can turn the backup off with migrations.backup: false in vibe.config.ts.',
         actions: compact([RETRY, dashboard, DETAILS, EXIT]),
       };
+    case 'rollback-unavailable':
+      return {
+        ...base,
+        headline: "There's no earlier version I can go back to.",
+        explanation: /backup/i.test(base.technical)
+          ? 'I can only restore the database from a copy I saved right before a database update, and there is no usable one.'
+          : 'Going back needs an earlier version that was live, and I could not find one for this app.',
+        advice: 'Fixing the problem and deploying again is the way forward.',
+        actions: compact([DETAILS, EXIT]),
+      };
+    case 'rollback-failed': {
+      const notLive = /not live yet/i.test(base.technical);
+      return {
+        ...base,
+        headline: /database/i.test(base.technical)
+          ? "I couldn't restore your database."
+          : notLive
+            ? 'Your new version is ready, but not live yet.'
+            : "I couldn't go back to the previous version.",
+        explanation: /hobby|upgrade/i.test(base.technical)
+          ? "On Vercel's free plan you can only go back one version (to the one just before the current)."
+          : notLive
+            ? 'Your site was rolled back earlier, so Vercel waits for a go-ahead before switching to a new version, and that step failed.'
+            : `${name} would not make the change.`,
+        advice: notLive
+          ? 'Try again, or open Vercel, pick the newest deployment and choose Promote.'
+          : 'Try again in a minute. "Show me what went wrong" lists exactly what was already done.',
+        actions: compact([DETAILS, RETRY, dashboard, EXIT]),
+      };
+    }
     case 'environment':
       return {
         ...base,

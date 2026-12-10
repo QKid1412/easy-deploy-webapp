@@ -40,11 +40,14 @@ import {
   type VercelDeployment,
   type VercelDomain,
 } from './client.js';
+import { promoteIfRolledBack } from './rollback.js';
 
 export interface DeployOutcome {
   url: string;
   deploymentId?: string;
   inspectorUrl?: string;
+  /** The one-off deployment URL (https://<project>-<hash>.vercel.app), when known. */
+  deploymentUrl?: string;
 }
 
 class VercelProvider implements Provider {
@@ -277,6 +280,16 @@ class VercelProvider implements Provider {
         kind: 'create',
         title: `Deploy to ${context.target}`,
       },
+      ...(context.target === 'production' && context.state.lastRollback?.website?.pendingPromotion
+        ? [
+            {
+              provider: 'vercel' as const,
+              kind: 'update' as const,
+              title: 'Promote the new deployment to production',
+              detail: 'Production was rolled back, so Vercel does not switch to new deployments by itself.',
+            },
+          ]
+        : []),
     ];
   }
 
@@ -500,7 +513,8 @@ class VercelProvider implements Provider {
 
     if (await hasCommand('vercel')) {
       const orgId = await resolveOrgId(client, projectId, context.state.vercel?.teamId ?? credentials.teamId ?? null);
-      return this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId, orgId);
+      const outcome = await this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId, orgId);
+      return this.afterProductionDeploy(context, client, projectId, outcome);
     }
 
     logger.step('Vercel CLI not found - triggering a Git deployment instead');
@@ -536,7 +550,42 @@ class VercelProvider implements Provider {
           ? `https://${ready.alias[0]}`
           : `https://${ready.url}`;
 
-    return { url, deploymentId: ready.id, inspectorUrl: ready.inspectorUrl };
+    return this.afterProductionDeploy(context, client, projectId, {
+      url,
+      deploymentId: ready.id,
+      inspectorUrl: ready.inspectorUrl,
+    });
+  }
+
+  /**
+   * After `vibe-deploy rollback` (or a rollback in the dashboard) Vercel no
+   * longer moves production to new deployments by itself, so a production
+   * deploy promotes the deployment it just made. See ./rollback.ts.
+   */
+  private async afterProductionDeploy(
+    context: DeploymentContext,
+    client: VercelClient,
+    projectId: string,
+    outcome: DeployOutcome,
+  ): Promise<DeployOutcome> {
+    if (context.target !== 'production') return outcome;
+    const recorded = Boolean(context.state.lastRollback?.website?.pendingPromotion);
+    let deploymentId = outcome.deploymentId;
+    if (!deploymentId && outcome.deploymentUrl) {
+      const host = new URL(outcome.deploymentUrl).host;
+      deploymentId = (await client.getDeployment(host).catch(() => null))?.id;
+    }
+    if (!deploymentId) {
+      if (recorded) {
+        logger.warn(
+          'The project was rolled back, and the new deployment could not be identified to promote it. ' +
+            'If the site still shows the old version: Vercel dashboard -> Deployments -> the newest one -> Promote.',
+        );
+      }
+      return outcome;
+    }
+    await promoteIfRolledBack(client, projectId, deploymentId, recorded);
+    return { ...outcome, deploymentId };
   }
 
   /**
@@ -630,7 +679,7 @@ class VercelProvider implements Provider {
     const unique = extractDeploymentUrl(deploy.stdout);
     const url =
       (context.target === 'production' ? context.deploymentUrl : undefined) ?? unique ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
-    return { url };
+    return { url, ...(unique ? { deploymentUrl: unique } : {}) };
   }
 
   private async waitForDeployment(

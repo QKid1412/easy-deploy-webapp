@@ -13,6 +13,9 @@
  * database are kept: older ones recorded in state are deleted. A branch
  * vibe-deploy did not record is never deleted, and a failed delete is a
  * warning, never an error.
+ *
+ * `vibe-deploy rollback --database` restores production from the newest
+ * production backup (restoreFromBackup, src/deployment/rollback.ts).
  */
 import { migrationBackups } from '../../config/schema.js';
 import { logger } from '../../core/logger.js';
@@ -20,7 +23,15 @@ import * as ui from '../../core/ui.js';
 import type { NeonBackupState } from '../../deployment/state.js';
 import { VibeError, errorMessage } from '../../utils/errors.js';
 import type { DeploymentContext } from '../types.js';
-import { type NeonBranch, type NeonClient, isBranchLimitError, neonClient } from './client.js';
+import { sleep } from '../../utils/http.js';
+import {
+  NEON_OPERATION_DONE,
+  NEON_OPERATION_FAILED,
+  type NeonBranch,
+  type NeonClient,
+  isBranchLimitError,
+  neonClient,
+} from './client.js';
 
 export type BackupDatabase = NeonBackupState['database'];
 
@@ -31,22 +42,32 @@ export function backupBranchName(now: Date): string {
 }
 
 /**
- * The one line printed after a backup: where it is and how to restore from it
- * today. The backup branch is a restore source from the CLI or API, not from
- * the console (its Backup & Restore page only takes a root branch as the
- * source), so the console route is production's own history, which reaches
- * back as far as the plan's history window (6 hours on Free).
+ * The one line printed after a backup: where it is and how to restore from it.
+ * For production the main route is `vibe-deploy rollback --database`, which
+ * also resets the migration record. The fallbacks restore the data only: the
+ * neonctl command (the backup branch is a restore source from the CLI or API,
+ * not from the console, whose Backup & Restore page only takes a root branch),
+ * or production's own history in the console, which reaches back as far as
+ * the plan's history window (6 hours on Free).
  */
 export function restoreHint(backup: NeonBackupState, projectId: string): string {
   const parent = backup.parentBranchName ?? backup.parentBranchId;
   const stamp = backup.name.replace(/^vibe-backup-/, '');
   const when = backup.createdAt.slice(0, 19).replace('T', ' ');
   const command = `npx neonctl branches restore ${arg(parent)} ${arg(backup.name)} --project-id ${projectId} --preserve-under-name ${arg(`${parent}-replaced-${stamp}`)}`;
-  const viaConsole =
-    backup.database === 'production'
-      ? ` (or, within your plan's history window, Neon console -> branch "${parent}" -> Backup & Restore -> Restore from history to ${when} UTC)`
-      : '';
-  return `Backup saved: Neon branch "${backup.name}" holds "${parent}" from before these migrations. To undo them: ${command}${viaConsole}.`;
+  if (backup.database === 'production') {
+    return (
+      `Backup saved: Neon branch "${backup.name}" holds "${parent}" from before these migrations. ` +
+      `To undo them: vibe-deploy rollback --database (fallback: ${command}; or, within your plan's history window, ` +
+      `Neon console -> branch "${parent}" -> Backup & Restore -> Restore from history to ${when} UTC).`
+    );
+  }
+  return `Backup saved: Neon branch "${backup.name}" holds "${parent}" from before these migrations. To undo them: ${command}.`;
+}
+
+/** "main-replaced-20261210-071530": where production's state before a restore is kept. */
+export function preservedBranchName(branchName: string, now: Date): string {
+  return `${branchName}-replaced-${backupBranchName(now).replace(/^vibe-backup-/, '')}`;
 }
 
 function arg(value: string): string {
@@ -103,7 +124,8 @@ export async function backupBeforeMigrating(
     ...(branch.parent_lsn ? { parentLsn: branch.parent_lsn } : {}),
     database: input.database,
     migrations: [...input.migrations],
-    ...(appliedBefore ? { appliedBefore: [...appliedBefore] } : {}),
+    // Empty when nothing had been applied yet: a restore puts exactly this back.
+    appliedBefore: [...(appliedBefore ?? [])],
   };
   await context.saveState((state) => {
     state.neon = { ...state.neon, backups: [...(state.neon?.backups ?? []), backup] };
@@ -150,6 +172,54 @@ async function pruneBackups(
     });
     logger.info(`Deleted the older backup branch "${old.name}" (keeping the newest ${keep})`);
   }
+}
+
+/** The newest recorded backup of the production database, or undefined. */
+export function newestProductionBackup(backups: NeonBackupState[] | undefined): NeonBackupState | undefined {
+  return (backups ?? [])
+    .map((backup, index) => ({ backup, index }))
+    .filter(({ backup }) => backup.database === 'production')
+    .sort((a, b) => b.backup.createdAt.localeCompare(a.backup.createdAt) || b.index - a.index)[0]?.backup;
+}
+
+/**
+ * Restores `branchId` to the head of the backup branch and waits for Neon to
+ * finish. The branch keeps its id, name and connection strings; its previous
+ * state becomes the branch `preserveName`, which also takes over its children
+ * (the preview branch, older backups).
+ */
+export async function restoreFromBackup(
+  client: NeonClient,
+  input: { projectId: string; branchId: string; backupId: string; preserveName: string; timeoutMs?: number },
+): Promise<NeonBranch> {
+  const { branch, operations } = await client.restoreBranch({
+    projectId: input.projectId,
+    branchId: input.branchId,
+    sourceBranchId: input.backupId,
+    preserveUnderName: input.preserveName,
+  });
+  const started = Date.now();
+  for (const first of operations) {
+    let operation = first;
+    while (!NEON_OPERATION_DONE.includes(operation.status)) {
+      if (NEON_OPERATION_FAILED.includes(operation.status)) {
+        throw new VibeError(`Neon could not finish the restore (${operation.action ?? 'operation'} ${operation.status})`, {
+          provider: 'neon',
+          changesMade: true,
+        });
+      }
+      if (Date.now() - started > (input.timeoutMs ?? 5 * 60 * 1000)) {
+        throw new VibeError('Timed out waiting for Neon to finish the restore', {
+          provider: 'neon',
+          fix: ['It may still finish: check the branch in the Neon console (Branches).'],
+          changesMade: true,
+        });
+      }
+      await sleep(2000);
+      operation = await client.getOperation(input.projectId, operation.id);
+    }
+  }
+  return branch;
 }
 
 function backupFailed(

@@ -93,6 +93,20 @@ Without the CLI: a Git deployment through the REST API (needs GitHub), polled
 until `READY`, `ERROR` or `CANCELED` (20-minute limit). `--preview` deploys a
 preview instead of production.
 
+**Rollback** (`vibe-deploy rollback`): Instant Rollback
+(`POST /v1/projects/{id}/rollback/{deploymentId}`, then polling the project's
+`lastAliasRequest` until the job succeeds) to the newest READY production
+deployment older than the one serving production (`targets.production`),
+skipping staged ones; or `--to` a production deployment id or URL. No
+rebuild. On Hobby, Vercel only allows the deployment just before the current
+one, and its refusal is shown as is. After a rollback Vercel stops giving new
+production deployments the production domains until one is promoted, so the
+next production deploy checks `lastAliasRequest` (falling back to
+`state.lastRollback`) and, if production is still rolled back, promotes the
+deployment it just made (`POST /v10/projects/{id}/promote/{deploymentId}`),
+which turns automatic assignment back on. A failed promotion stops the deploy
+with `The new version is built but not live yet`.
+
 **Web Analytics** (`deployment.analytics`, default `true`) is turned on once
 with `POST /web/insights/toggle` and recorded as `analyticsEnabled`. Failure is
 only a warning pointing at the dashboard's *Analytics → Enable*. `false` stops
@@ -133,6 +147,15 @@ Creating a Render service starts its first deploy immediately, so:
 The backend deploys **before** the website, and both are health-checked. A
 disk or a `preDeployCommand` on the `free` plan is refused before anything is
 created.
+
+**Rollback** (`vibe-deploy rollback`): `POST /v1/services/{id}/rollback` with
+the newest earlier deploy that went live (`live` or `deactivated`) of a
+different commit, or `--to dep-…`; the new deploy is waited for like a
+release. When the live deploy is itself a rollback, "earlier" counts from the
+deploy it copied, so a second rollback goes further back. The build must
+still be kept by Render (retention depends on the plan). Through the API a
+rollback does not turn auto-deploy off: with `autoDeploy: true` the next push
+replaces it. Environment variables are not rolled back.
 
 ```ts
 backend: {
@@ -303,14 +326,33 @@ counts toward the plan's branches per project (10 on Free and Launch; extra
 branches are billed on paid plans) and keeps the data it holds in storage. It
 is recorded in `state.neon.backups` (branch, parent branch, time, LSN, the
 pending files, the previous migration record), and the deploy prints how to
-restore from it: the backup is a restore source for `neonctl branches restore`
-or the API, not for the console's Backup & Restore page (root branches only),
-where production can instead be restored from its own history within the
-plan's history window. Nothing pending, or a dry run, makes no backup. If the backup cannot be created, nothing is migrated and the
+restore from it: `vibe-deploy rollback --database` for production (below);
+otherwise `neonctl branches restore` (the backup is a restore source for the
+CLI or API, not for the console's Backup & Restore page, root branches only),
+or production's own history in the console within the plan's history window.
+Nothing pending, or a dry run, makes no backup. If the backup cannot be created, nothing is migrated and the
 deploy stops (`Database backup failed - nothing was migrated`). After a
 backup, only the newest `keepBackups` of that database (production and preview
 are counted separately) are kept; older ones **recorded in state** are
 deleted, never another branch, and a failed delete is only a warning.
+
+**Restore** (`vibe-deploy rollback --database`, after a typed
+`RESTORE PRODUCTION DATABASE`, before the code goes back): restores the
+production branch to the
+head of the newest production backup with
+`POST /projects/{id}/branches/{branch}/restore`
+(`source_branch_id` = the backup, `preserve_under_name` =
+`<branch>-replaced-<UTC yyyymmdd-hhmmss>`, required because production has
+children), waiting for the returned operations. The branch keeps its id, name
+and connection strings; its data just before the restore, and its children
+(the preview branch, older backups), move to the preserved branch, and
+production becomes a child of the backup (so, per Neon, it can no longer have
+Neon snapshots or backup schedules; use the console's history restore instead
+if you rely on those). That backup leaves
+`state.neon.backups` (Neon cannot delete a branch with children), and the
+production migration record is reset to the backup's `appliedBefore`, so the
+next deploy checks the undone files for data loss and backs up before
+applying them again. A backup without `appliedBefore` is refused.
 
 ```ts
 migrations: {

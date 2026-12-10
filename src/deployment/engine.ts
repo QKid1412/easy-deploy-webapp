@@ -529,6 +529,9 @@ async function runStages(
   await context.saveState((state) => {
     state.lastDeployAt = new Date().toISOString();
     state.lastDeployTarget = options.target;
+    // Production moved forward again (the website deploy promoted itself if it had to).
+    // (Set to undefined, not deleted: saveState merges into the file with Object.assign.)
+    if (options.target === 'production') state.lastRollback = undefined;
   });
   const mainUrl = (webUrl ?? backendUrl) as string;
   await tracker.done('deploy', mainUrl);

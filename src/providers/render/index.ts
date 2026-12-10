@@ -321,7 +321,7 @@ class RenderProvider implements Provider {
       }
     }
 
-    const finished = await this.waitForDeploy(client, serviceId, deployId, context);
+    const finished = await waitForRenderDeploy(client, serviceId, deployId, dashboardLink(context));
     const url = context.backendUrl ?? context.state.render?.url;
     if (!url) throw new VibeError('Render did not report the service URL', { provider: 'render', changesMade: true });
 
@@ -353,48 +353,58 @@ class RenderProvider implements Provider {
       });
     }
   }
+}
 
-  private async waitForDeploy(client: RenderClient, serviceId: string, deployId: string, context: DeploymentContext, timeoutMs = 30 * 60 * 1000): Promise<RenderDeploy> {
-    const started = Date.now();
-    const spin = ui.spinner();
-    spin.start('Releasing the backend on Render');
-    try {
-      for (;;) {
-        const deploy = await client.getDeploy(serviceId, deployId);
-        const status = deploy.status ?? 'queued';
-        if (FINISHED_DEPLOY_STATES.includes(status)) {
-          if (status === 'live') {
-            spin.stop('Backend is live');
-            return deploy;
-          }
-          spin.stop('Backend release failed', 1);
-          throw new VibeError(`Render deploy ${status.replace(/_/g, ' ')}`, {
-            provider: 'render',
-            reason:
-              status === 'pre_deploy_failed'
-                ? 'The pre-deploy command (often database migrations) failed, so the previous version kept running.'
-                : status === 'build_failed'
-                  ? 'The build failed.'
-                  : 'The new version did not start or did not pass its health check.',
-            fix: [`Read the logs: ${dashboardLink(context)}`, 'Fix the problem, then re-run: vibe-deploy deploy'],
-            changesMade: true,
-          });
+/**
+ * Waits until a deploy (a release or a rollback) is live; any other final
+ * state throws with a link to the logs. `dashboard` is the service's page.
+ */
+export async function waitForRenderDeploy(
+  client: RenderClient,
+  serviceId: string,
+  deployId: string,
+  dashboard: string,
+  timeoutMs = 30 * 60 * 1000,
+): Promise<RenderDeploy> {
+  const started = Date.now();
+  const spin = ui.spinner();
+  spin.start('Releasing the backend on Render');
+  try {
+    for (;;) {
+      const deploy = await client.getDeploy(serviceId, deployId);
+      const status = deploy.status ?? 'queued';
+      if (FINISHED_DEPLOY_STATES.includes(status)) {
+        if (status === 'live') {
+          spin.stop('Backend is live');
+          return deploy;
         }
-        if (Date.now() - started > timeoutMs) {
-          spin.stop('Timed out', 1);
-          throw new VibeError('Timed out waiting for the Render deploy', {
-            provider: 'render',
-            fix: [`The release may still finish - check ${dashboardLink(context)}`],
-            changesMade: true,
-          });
-        }
-        spin.message(`Releasing the backend on Render (${status.replace(/_/g, ' ')})`);
-        await sleep(5000);
+        spin.stop('Backend release failed', 1);
+        throw new VibeError(`Render deploy ${status.replace(/_/g, ' ')}`, {
+          provider: 'render',
+          reason:
+            status === 'pre_deploy_failed'
+              ? 'The pre-deploy command (often database migrations) failed, so the previous version kept running.'
+              : status === 'build_failed'
+                ? 'The build failed.'
+                : 'The new version did not start or did not pass its health check.',
+          fix: [`Read the logs: ${dashboard}`, 'Fix the problem, then re-run: vibe-deploy deploy'],
+          changesMade: true,
+        });
       }
-    } catch (error) {
-      spin.stop(undefined, 1);
-      throw error;
+      if (Date.now() - started > timeoutMs) {
+        spin.stop('Timed out', 1);
+        throw new VibeError('Timed out waiting for the Render deploy', {
+          provider: 'render',
+          fix: [`The release may still finish - check ${dashboard}`],
+          changesMade: true,
+        });
+      }
+      spin.message(`Releasing the backend on Render (${status.replace(/_/g, ' ')})`);
+      await sleep(5000);
     }
+  } catch (error) {
+    spin.stop(undefined, 1);
+    throw error;
   }
 }
 

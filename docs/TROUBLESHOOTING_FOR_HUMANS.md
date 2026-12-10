@@ -29,6 +29,20 @@ Render), your internet is fine: Vibe Deploy stopped waiting, but the build may
 still finish. Open the dashboard it offers to check, and deploy again only if
 it failed.
 
+## "My site broke after a deploy"
+
+Run `vibe-deploy rollback`. It shows which earlier version goes live again
+(when it was deployed, and its commit message), asks first, then switches your
+website (and backend) back in seconds, without rebuilding. Add `--dry-run` to
+only look. If the check right after a deploy fails, the success screen also
+offers **⏪ Go back to the previous version**.
+
+- Your database is **not** changed. If the problem came with a database
+  update, the plan says so: see the next section.
+- Fix the problem (your AI assistant can help), then `vibe-deploy deploy` goes
+  forward again. `vibe-deploy status` shows that you rolled back until then.
+- On Vercel's free plan you can only go back one version at a time.
+
 ## "My Stripe payment doesn't work"
 
 1. **Using a real card?** Stripe starts in *test mode*, which only accepts
@@ -177,18 +191,22 @@ named like `vibe-backup-20261210-071530` (the date and time in UTC). The deploy
 printed its name, starting with *Backup saved*; it is also in
 `.vibe-deploy/last-deploy.log`. By default the newest two copies are kept.
 
-1. **Live site, within a few hours** (your Neon plan's history window, 6
-   hours on the Free plan): in the [Neon console](https://console.neon.tech),
-   open your project, choose the `main` branch, then **Backup & Restore** →
-   **Restore from history**. Pick the time in the backup's name (converted
-   from UTC to your time), click **Next**, then **Restore**. Neon keeps the
-   data you replaced as a branch ending in `_old_…`.
-2. **Older than that, or the preview database:** run the
-   `npx neonctl branches restore …` command the deploy printed after
-   *To undo them*. It signs you in to Neon in your browser, then copies the
-   backup back, keeping the replaced data as a branch ending in `-replaced-…`.
+1. **Live site:** run `vibe-deploy rollback --database`. It puts back the
+   newest copy and the website version from before, after you type
+   `RESTORE PRODUCTION DATABASE`. Anything saved since that copy (new
+   sign-ups, orders) disappears from the live site but is not deleted: Neon
+   keeps it in a branch ending in `-replaced-…`.
+2. **If that is not possible** (no copy recorded on this computer, or the
+   preview database): run the `npx neonctl branches restore …` command the
+   deploy printed after *To undo them*. It signs you in to Neon in your
+   browser, then copies the backup back, keeping the replaced data as a branch
+   ending in `-replaced-…`. Within your Neon plan's history window (6 hours on
+   Free) you can instead use the [Neon console](https://console.neon.tech):
+   the `main` branch → **Backup & Restore** → **Restore from history**, at the
+   time in the backup's name (converted from UTC to your time).
 3. **Before you deploy again**, ask your AI assistant to fix or remove the
-   database change that broke things - otherwise the same update runs again.
+   database change that broke things - otherwise the same update runs again
+   (after `rollback --database`, Vibe Deploy checks it again first).
 
 ## "I want to see what's really going on"
 

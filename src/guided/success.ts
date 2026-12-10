@@ -24,7 +24,9 @@ import type { DeployResult } from '../deployment/engine.js';
 import { readText } from '../utils/fs.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { runReadiness } from '../marketing/readiness.js';
-import { blank, caution, done, say } from './shared.js';
+import { rollback } from '../deployment/rollback.js';
+import { explainError } from '../guide/friendly-errors.js';
+import { blank, caution, done, renderFriendlyError, say } from './shared.js';
 
 function dashboardUrl(id: keyof typeof PROVIDER_GUIDES, config: VibeConfig, state: ProjectState): string {
   switch (id) {
@@ -44,6 +46,21 @@ function dashboardUrl(id: keyof typeof PROVIDER_GUIDES, config: VibeConfig, stat
         : PROVIDER_GUIDES.render.dashboardUrl;
     default:
       return PROVIDER_GUIDES[id].dashboardUrl;
+  }
+}
+
+/** Something was live before this deploy, so there may be a version to go back to. */
+function hadPreviousVersion(state: ProjectState): boolean {
+  return Boolean(state.vercel?.projectId || state.render?.serviceId);
+}
+
+/** "Go back to the previous version": the same rollback as `vibe-deploy rollback`, with its confirmation. */
+async function goBack(projectRoot: string): Promise<void> {
+  try {
+    await rollback({ projectRoot });
+  } catch (error) {
+    renderFriendlyError(explainError(error));
+    blank();
   }
 }
 
@@ -105,9 +122,12 @@ export async function showSuccess(
   if (config.services.email === 'resend') done('Email connected');
   if (config.services.github) done('Code saved to GitHub');
 
+  // A production deploy that does not answer may have broken a working app.
+  const offerRollback = result.healthy === false && result.target === 'production' && hadPreviousVersion(state);
   if (result.healthy === false) {
     blank();
     caution("Your app hasn't answered yet - new apps can take a minute to wake up.");
+    if (offerRollback) say(colors.dim('If it worked before this deploy, you can go back to the previous version below.'));
   }
   if (config.services.payments === 'stripe' && config.payments?.stripe.environment !== 'live') {
     blank();
@@ -119,6 +139,7 @@ export async function showSuccess(
   if (isAdvanced()) renderResources(state);
 
   const options: Array<ui.SelectOption<string>> = [
+    ...(offerRollback ? [{ value: 'rollback', label: '⏪ Go back to the previous version' }] : []),
     ...(result.url ? [{ value: 'site', label: '🌐 Open my website' }] : []),
     ...(website ? [{ value: 'vercel', label: '📊 Open Vercel' }] : []),
     ...(config.backend ? [{ value: 'render', label: '🖥️  Open Render' }] : []),
@@ -136,11 +157,16 @@ export async function showSuccess(
     const choice = await ui.select<string>({
       message: 'What would you like to do?',
       options,
-      initialValue: options[0].value,
+      // Enter never rolls back: going back is always an explicit choice.
+      initialValue: options.find((option) => option.value !== 'rollback')!.value,
       fallback: 'done',
     });
 
     if (choice === 'done') break;
+    if (choice === 'rollback') {
+      await goBack(projectRoot);
+      return;
+    }
     if (choice === 'site' && result.url) {
       await openUrl(result.url, 'your website');
     } else if (choice === 'logs') {

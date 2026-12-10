@@ -12,6 +12,7 @@ import { pathExists } from '../../utils/fs.js';
 import { readGitState } from '../../utils/git.js';
 import { detectDrizzle } from '../../migrations/drizzle.js';
 import { errorMessage } from '../../utils/errors.js';
+import { describeRollback } from '../../deployment/rollback.js';
 
 export interface StatusOptions {
   cwd: string;
@@ -94,6 +95,7 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
         status: health?.status ?? null,
         lastDeployAt: state.lastDeployAt ?? null,
         lastDeployTarget: state.lastDeployTarget ?? null,
+        lastRollback: state.lastRollback ?? null,
       },
     });
     return 0;
@@ -142,6 +144,8 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
     if (state.lastDeployAt) {
       logger.keyValue('Last deploy', `${state.lastDeployAt} (${state.lastDeployTarget ?? 'production'})`);
     }
+    const rolledBack = describeRollback(state.lastRollback);
+    if (rolledBack) logger.keyValue('Rolled back', colors.yellow(rolledBack));
     if (health) {
       logger.keyValue(
         'Deployment',

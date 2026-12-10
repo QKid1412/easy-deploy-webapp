@@ -330,6 +330,13 @@ export const CONCEPTS: ConceptGuide[] = [
     aliases: ['migration', 'schema', 'drizzle'],
   },
   {
+    id: 'rollback',
+    title: 'My site broke after a deploy - how do I go back?',
+    answer:
+      'Run `vibe-deploy rollback`. It shows which earlier version of your website (and backend) goes live again, asks first, and switches back in seconds without rebuilding. Your database stays as it is; if a database update caused the problem, `vibe-deploy rollback --database` also puts back the copy saved right before that update, after you type a confirmation (newer data is kept aside in Neon, not deleted). When the problem is fixed, `vibe-deploy deploy` goes forward again.',
+    aliases: ['roll back', 'undo', 'go back', 'previous version', 'revert', 'restore'],
+  },
+  {
     id: 'webhooks',
     title: 'What is a webhook?',
     answer:
