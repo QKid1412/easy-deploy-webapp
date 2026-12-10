@@ -30,8 +30,10 @@ export interface WorkflowOptions {
   branch: string;
   /** What `npm install --global` installs: vibe-deploy pinned to a commit. */
   toolSource: string;
-  /** Install the app's dependencies first (drizzle-kit runs migrations). */
+  /** Install the app's dependencies first (drizzle-kit or prisma runs migrations). */
   install: AppInstall | null;
+  /** The tool named in the install step. Default drizzle-kit. */
+  migrationTool?: 'drizzle-kit' | 'prisma';
   /** Folder with vibe.config.ts, relative to the repository root ('' = root). */
   projectDirectory?: string;
 }
@@ -142,7 +144,7 @@ export function renderWorkflow(options: WorkflowOptions): string {
     if (install.manager === 'pnpm' || install.manager === 'yarn') {
       lines.push('      - name: Enable pnpm / yarn', '        run: corepack enable');
     }
-    lines.push('      - name: Install app dependencies (drizzle-kit runs the migrations)', `        run: ${installCommand(install)}`);
+    lines.push(`      - name: Install app dependencies (${options.migrationTool ?? 'drizzle-kit'} runs the migrations)`, `        run: ${installCommand(install)}`);
     if (install.directory) lines.push(`        working-directory: ${quoted(install.directory)}`);
   }
 

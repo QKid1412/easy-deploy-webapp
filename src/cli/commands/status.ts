@@ -19,6 +19,7 @@ import { allProviders, enabledProviders } from '../../providers/registry.js';
 import { pathExists } from '../../utils/fs.js';
 import { readGitState } from '../../utils/git.js';
 import { detectDrizzle } from '../../migrations/drizzle.js';
+import { detectPrisma } from '../../migrations/prisma.js';
 import { describeRollback } from '../../deployment/rollback.js';
 import { checkConnections } from '../../credentials/connections.js';
 import { isReadOnlyStore } from '../../credentials/store.js';
@@ -99,6 +100,8 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   if (config.services.orm === 'drizzle') {
     const drizzle = await detectDrizzle(options.cwd, config);
     local.migrations = Boolean(drizzle.configPath);
+  } else if (config.services.orm === 'prisma') {
+    local.migrations = Boolean((await detectPrisma(options.cwd, config)).schemaPath);
   }
 
   // --- Services: stored locally, then (online) tested live -----------------
@@ -153,8 +156,8 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
       ? `${local.gitBranch ?? 'detached'}${local.gitClean ? '' : ' (uncommitted changes)'}`
       : 'not a git repository',
   );
-  if (config.services.orm === 'drizzle') {
-    renderCheck('Migrations', local.migrations, local.migrations ? undefined : 'no drizzle.config.ts');
+  if (config.services.orm !== 'none') {
+    renderCheck('Migrations', local.migrations, local.migrations ? undefined : config.services.orm === 'prisma' ? 'no Prisma schema' : 'no drizzle.config.ts');
   }
 
   logger.print('');

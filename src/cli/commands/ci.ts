@@ -18,7 +18,7 @@ import { colors, logger } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { isReadOnlyStore } from '../../credentials/store.js';
 import { readState, updateState } from '../../deployment/state.js';
-import { detectDrizzle, drizzleRoot } from '../../migrations/drizzle.js';
+import { ormRoot, ormToolInstalled } from '../../migrations/orm.js';
 import { githubClient } from '../../providers/github/client.js';
 import { VibeError } from '../../utils/errors.js';
 import { readText, removePath, writeText } from '../../utils/fs.js';
@@ -176,14 +176,15 @@ async function workflowFor(options: CiCommandOptions, config: VibeConfig, reposi
   }
 
   const install =
-    runsMigrations(config) && (await detectDrizzle(options.cwd, config)).hasDrizzleKit
-      ? await detectAppInstall(repository.root, await drizzleRoot(options.cwd, config))
+    runsMigrations(config) && (await ormToolInstalled(options.cwd, config))
+      ? await detectAppInstall(repository.root, await ormRoot(options.cwd, config))
       : null;
 
   return renderWorkflow({
     branch: config.github?.defaultBranch ?? 'main',
     toolSource,
     install,
+    ...(config.services.orm === 'prisma' ? { migrationTool: 'prisma' as const } : {}),
     projectDirectory: relative(repository.root, options.cwd).replace(/\\/g, '/'),
   });
 }

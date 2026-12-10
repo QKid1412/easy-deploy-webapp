@@ -31,7 +31,7 @@ export type ProviderCategory =
 export type ActionKind = 'create' | 'reuse' | 'update' | 'skip' | 'verify';
 
 export interface PlannedAction {
-  provider: ProviderId | 'drizzle' | 'core';
+  provider: ProviderId | 'drizzle' | 'prisma' | 'core';
   kind: ActionKind;
   title: string;
   detail?: string;

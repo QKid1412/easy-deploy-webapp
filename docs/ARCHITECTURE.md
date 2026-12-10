@@ -37,7 +37,7 @@ src/
     github/  vercel/  render/  neon/  stripe/  cloudflare-r2/  resend/
   privacy/          pre-push scan of files and git history; credential
                     patterns shared with the masker and env validation
-  migrations/       Drizzle runner + destructive-statement analysis
+  migrations/       Drizzle and Prisma runners + destructive-statement analysis
   analytics/        @vercel/analytics detection and wiring
   marketing/        readiness checks, safe fixes, env integration (see GROWTH_ENGINE.md)
   guide/            plain-English catalogue, friendly errors, default stack

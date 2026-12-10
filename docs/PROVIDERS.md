@@ -15,6 +15,7 @@ Every provider records the ids it creates or adopts in
 | [Render](#render-backend-services) | a `backend` block | `api.render.com/v1` |
 | [Neon](#neon-postgresql) | `services.database: "neon"` | `console.neon.tech/api/v2` |
 | [Drizzle](#drizzle-orm) | `services.orm: "drizzle"` | the project's own `drizzle-kit` |
+| [Prisma](#prisma-orm) | `services.orm: "prisma"` | the project's own `prisma` CLI |
 | [Stripe](#stripe) | `services.payments: "stripe"` | official `stripe` SDK |
 | [Cloudflare R2](#cloudflare-r2) | `services.storage: "r2"` | S3 API via `@aws-sdk/client-s3`; `api.cloudflare.com` |
 | [Resend](#resend) | `services.email: "resend"` | official `resend` SDK |
@@ -357,14 +358,58 @@ applying them again. A backup without `appliedBefore` is refused.
 ```ts
 migrations: {
   enabled: true,
-  configPath: "drizzle.config.ts",  // optional
-  directory: "drizzle",
-  generate: true,
+  configPath: "drizzle.config.ts",  // optional; for Prisma: the schema file or folder
+  directory: "drizzle",             // optional; detected when left out
+  generate: true,                   // Drizzle only
   allowDestructive: false,          // cannot be set to true
   backup: true,                     // Neon only: back up before applying
   keepBackups: 2                    // 1-10, per database
 }
 ```
+
+---
+
+## Prisma ORM
+
+Everything above applies (which database is migrated, the per-database record,
+the destructive check, the Neon backup, `rollback --database`), with
+`prisma migrate deploy` in place of `drizzle-kit generate` + `migrate`: only
+**committed** migrations are applied. vibe-deploy never runs `prisma migrate
+dev`, `db push` or `migrate reset`; create migrations on your computer
+(`npx prisma migrate dev --name <change>`) and commit them. `prisma generate`
+is not run either: your build does that (usually a `postinstall` or
+`build` script, e.g. `"build": "prisma generate && next build"`).
+
+**Where things are.** The schema: `migrations.configPath`, else
+`prisma.config.ts` (`schema`), else package.json `prisma.schema`, else
+`prisma/schema.prisma`, `schema.prisma` or a `prisma/schema/` folder (in the
+repository root, or in `deployment.rootDirectory` when it is there). The
+migrations: `migrations.directory`, else `prisma.config.ts`
+(`migrations.path`), else `migrations/` next to the file with the
+`datasource` block, each in `<timestamp>_<name>/migration.sql`.
+`migration_lock.toml` (or the datasource) must say `postgresql`, or the
+deploy stops before migrating. `prisma` must be a dependency.
+
+**Connection.** `migrate deploy` gets the direct URL of the database being
+migrated in `DATABASE_URL`, `DIRECT_URL`, `DATABASE_URL_UNPOOLED` and every
+name the schema (`url`, `directUrl`) or `prisma.config.ts`
+(`datasource.url`) reads. `init` sets `database.neon.variables` from the
+schema: `pooled` = the `url` variable (default `DATABASE_URL`), `direct` = the
+`directUrl` variable (often `DIRECT_URL`), else the `prisma.config.ts` one,
+else `DATABASE_URL_UNPOOLED`. A name Prisma reads that the deploy does not set
+is a dry-run warning.
+
+**What is applied.** As for Drizzle: this computer's record, else (in CI, or
+when CI also deploys) Prisma's `_prisma_migrations` table, in the URL's
+`schema` (default `public`): a row with `finished_at` set and no
+`rolled_back_at` is applied. A row with neither (a migration that failed
+part-way) stops the deploy before anything runs, with Prisma's fix:
+`npx prisma migrate resolve --rolled-back "<name>"` (after undoing it) or
+`--applied "<name>"` (after finishing it by hand).
+
+**Warnings, not stops:** no migrations yet, or a schema file saved after the
+newest `migration.sql` (by file time - a model may have changed with no
+migration made; run `npx prisma migrate dev` and commit).
 
 ---
 

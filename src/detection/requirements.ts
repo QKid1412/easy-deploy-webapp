@@ -27,7 +27,7 @@ export interface Need {
 
 export interface Recommendation {
   capability: 'hosting' | 'code' | 'database' | 'orm' | 'payments' | 'storage' | 'email';
-  provider: ProviderId | 'drizzle';
+  provider: ProviderId | 'drizzle' | 'prisma';
   /** Display name, e.g. "Neon PostgreSQL". */
   name: string;
   /** Why it was recommended, in plain words. */
@@ -368,9 +368,9 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   const services: VibeConfig['services'] = {
     github: true,
     database: needs.database.detected ? 'neon' : 'none',
-    // Drizzle is only managed when the project already uses it; otherwise
+    // An ORM is only managed when the project already uses it; otherwise
     // migrations would be skipped anyway.
-    orm: needs.database.detected && has('drizzle') ? 'drizzle' : 'none',
+    orm: needs.database.detected ? detection.suggestion.orm : 'none',
     payments: needs.payments.detected ? 'stripe' : 'none',
     storage: needs.storage.detected ? 'r2' : 'none',
     email: needs.email.detected ? 'resend' : 'none',
@@ -392,8 +392,9 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   if (services.database === 'neon') {
     recommended.push({ capability: 'database', provider: 'neon', name: 'Neon PostgreSQL', reason: 'Your app stores data' });
   }
-  if (services.orm === 'drizzle') {
-    recommended.push({ capability: 'orm', provider: 'drizzle', name: 'Drizzle', reason: 'Keeps your database up to date safely' });
+  if (services.orm !== 'none') {
+    const name = services.orm === 'prisma' ? 'Prisma' : 'Drizzle';
+    recommended.push({ capability: 'orm', provider: services.orm, name, reason: 'Keeps your database up to date safely' });
   }
   if (services.payments === 'stripe') {
     recommended.push({ capability: 'payments', provider: 'stripe', name: 'Stripe', reason: 'Your app takes payments' });

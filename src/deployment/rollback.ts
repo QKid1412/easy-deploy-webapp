@@ -40,6 +40,7 @@ import {
 import { verifyDeployment } from './verify.js';
 import { inGitHubActions } from '../ci/runner.js';
 import { isReadOnlyStore } from '../credentials/store.js';
+import { migrationLabel } from '../migrations/common.js';
 
 export interface RollbackOptions {
   projectRoot: string;
@@ -461,7 +462,7 @@ function schemaWarnings(config: VibeConfig, state: ProjectState, plan: RollbackP
   }
   const lastApplied = state.migrations?.lastAppliedAt;
   if (later.size > 0 || (oldest && lastApplied && lastApplied > oldest)) {
-    const files = [...later].map((file) => file.split(/[\\/]/).pop()).join(', ');
+    const files = [...later].map(migrationLabel).join(', ');
     const backup = newestProductionBackup(state.neon?.backups);
     return [
       `The database was changed after that version went live${files ? ` (${files})` : ''}, and a code rollback does not undo that: ` +
@@ -505,7 +506,7 @@ function printPlan(config: VibeConfig, plan: RollbackPlan, dryRun: boolean): voi
   if (plan.database) {
     logger.print(colors.bold('Database (Neon)'));
     logger.keyValue('Restore to', colors.cyan(`backup "${plan.database.backup.name}" from ${when(plan.database.backup.createdAt)}`));
-    logger.keyValue('Undoes migrations', plan.database.backup.migrations.map((file) => file.split(/[\\/]/).pop()).join(', ') || 'none recorded');
+    logger.keyValue('Undoes migrations', plan.database.backup.migrations.map(migrationLabel).join(', ') || 'none recorded');
     logger.keyValue('Kept as branch', `"${plan.database.preserveName}" (the live data just before the restore)`);
     logger.print('');
   }

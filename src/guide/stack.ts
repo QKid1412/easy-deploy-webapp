@@ -52,6 +52,7 @@ export function serviceNames(config: VibeConfig): string[] {
   if (services.github) names.push('GitHub');
   if (services.database === 'neon') names.push('Neon PostgreSQL');
   if (services.orm === 'drizzle') names.push('Drizzle');
+  if (services.orm === 'prisma') names.push('Prisma');
   if (services.payments === 'stripe') names.push('Stripe');
   if (services.storage === 'r2') names.push('Cloudflare R2');
   if (services.email === 'resend') names.push('Resend');

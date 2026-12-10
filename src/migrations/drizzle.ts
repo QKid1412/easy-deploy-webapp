@@ -17,13 +17,32 @@ import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { inGitHubActions } from '../ci/runner.js';
 import type { VibeConfig } from '../config/schema.js';
-import type { MigrationState } from '../deployment/state.js';
 import { logger } from '../core/logger.js';
-import * as ui from '../core/ui.js';
 import { VibeError, errorMessage } from '../utils/errors.js';
 import { run } from '../utils/exec.js';
 import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
-import { analyzeSqlFiles, type MigrationAnalysis } from './safety.js';
+import { analyzeSqlFiles } from './safety.js';
+import {
+  confirmDestructive,
+  hashMigrations,
+  migrationFingerprint,
+  packageRunner,
+  pendingFiles,
+  tail,
+  withDatabase,
+  type MigrationRunOptions,
+  type MigrationRunResult,
+} from './common.js';
+
+// Shared with the Prisma runner; still exported from here for existing callers.
+export {
+  hashMigrations,
+  hasMigrationRecord,
+  migrationFingerprint,
+  pendingMigrations,
+  type MigrationRunOptions,
+  type MigrationRunResult,
+} from './common.js';
 
 export interface DrizzleSetup {
   /** True when the project looks like it uses Drizzle. */
@@ -133,44 +152,6 @@ export async function readMigrationFiles(
 }
 
 /**
- * Stable hash of the migration set. Saved after a successful run so preflight
- * can tell whether the current set was already applied.
- */
-export function hashMigrations(files: Array<{ path: string; sql: string }>): string {
-  const hash = createHash('sha256');
-  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
-    hash.update(file.path);
-    hash.update(file.sql);
-  }
-  return hash.digest('hex').slice(0, 16);
-}
-
-/** Identifies one migration file's exact contents. */
-export function migrationFingerprint(file: { path: string; sql: string }): string {
-  return `${file.path}:${createHash('sha256').update(file.sql).digest('hex').slice(0, 16)}`;
-}
-
-/**
- * The files an earlier deploy has not applied yet. A state written before
- * per-file fingerprints existed only has the hash of the whole set: when that
- * still matches, everything was applied; otherwise every file counts as new,
- * which asks once more rather than risk skipping a check.
- */
-export function pendingMigrations<T extends { path: string; sql: string }>(files: T[], previous: MigrationState | undefined): T[] {
-  if (previous?.appliedFiles) {
-    const applied = new Set(previous.appliedFiles);
-    return files.filter((file) => !applied.has(migrationFingerprint(file)));
-  }
-  if (previous?.lastAppliedHash && previous.lastAppliedHash === hashMigrations(files)) return [];
-  return files;
-}
-
-/** True when state records what an earlier deploy applied to this database. */
-export function hasMigrationRecord(previous: MigrationState | undefined): boolean {
-  return Boolean(previous?.appliedFiles || previous?.lastAppliedHash);
-}
-
-/**
  * What Drizzle itself recorded in the database (`drizzle.__drizzle_migrations`):
  * the sha256 of each applied file and the journal time (`when`) of the newest.
  */
@@ -189,36 +170,19 @@ export type AppliedReader = (databaseUrl: string) => Promise<AppliedInDatabase |
  * the caller then treats every file as new, as before.
  */
 export async function readAppliedFromDatabase(databaseUrl: string): Promise<AppliedInDatabase | null> {
-  const { default: postgres } = await import('postgres');
-  let sql: ReturnType<typeof postgres>;
   try {
-    // The URL's own sslmode / channel_binding apply (Neon sets both); TLS
-    // is required when it names none.
-    const sslmode = new URL(databaseUrl).searchParams.get('sslmode');
-    sql = postgres(databaseUrl, {
-      ...(sslmode ? {} : { ssl: 'require' as const }),
-      max: 1,
-      connect_timeout: 20,
-      idle_timeout: 1,
-      onnotice: () => undefined,
+    return await withDatabase(databaseUrl, async (sql) => {
+      const rows = await sql<Array<{ hash: string; created_at: string | number | null }>>`
+        select hash, created_at from drizzle.__drizzle_migrations`;
+      const times = rows.map((row) => Number(row.created_at)).filter((value) => Number.isFinite(value));
+      return { hashes: rows.map((row) => row.hash), lastCreatedAt: times.length > 0 ? Math.max(...times) : null };
     });
-  } catch (error) {
-    logger.debug(`Could not connect to read the applied migrations: ${errorMessage(error)}`);
-    return null;
-  }
-  try {
-    const rows = await sql<Array<{ hash: string; created_at: string | number | null }>>`
-      select hash, created_at from drizzle.__drizzle_migrations`;
-    const times = rows.map((row) => Number(row.created_at)).filter((value) => Number.isFinite(value));
-    return { hashes: rows.map((row) => row.hash), lastCreatedAt: times.length > 0 ? Math.max(...times) : null };
   } catch (error) {
     // 42P01 undefined_table, 3F000 invalid_schema_name: never migrated.
     const code = (error as { code?: string }).code;
     if (code === '42P01' || code === '3F000') return { hashes: [], lastCreatedAt: null };
     logger.debug(`Could not read the applied migrations from the database: ${errorMessage(error)}`);
     return null;
-  } finally {
-    await sql.end({ timeout: 5 }).catch(() => undefined);
   }
 }
 
@@ -261,63 +225,6 @@ async function readJournal(projectRoot: string, migrationsDir: string): Promise<
   return journal.entries
     .filter((entry) => typeof entry.tag === 'string' && typeof entry.when === 'number')
     .map((entry) => ({ tag: entry.tag as string, when: entry.when as number }));
-}
-
-export interface MigrationRunOptions {
-  projectRoot: string;
-  config: VibeConfig;
-  /** What earlier deploys applied - decides which files still need checking. */
-  previous?: MigrationState;
-  /** Connection string used for the migration. Prefer a direct (unpooled) URL. */
-  databaseUrl: string;
-  /** Which database `databaseUrl` is (the Neon preview branch or production). Default production. */
-  database?: 'production' | 'preview';
-  dryRun: boolean;
-  assumeYes: boolean;
-  /** Skip the destructive-change confirmation. Only set by --force. */
-  force: boolean;
-  /**
-   * Runs right before `drizzle-kit migrate`, only when files are pending,
-   * with their paths (e.g. the Neon backup). Throwing stops the run unmigrated.
-   * `applied` (fingerprints of the files already applied) is passed when the
-   * database said so; otherwise the record in `previous` is the answer.
-   */
-  beforeApply?: (pending: string[], applied?: string[]) => Promise<void>;
-  /**
-   * Asks the database what Drizzle already applied, used when `previous` has
-   * no record (the engine passes it in CI). Omitted: every file counts as new.
-   */
-  readApplied?: AppliedReader;
-  /**
-   * Ask the database even when `previous` has a record, which then serves only
-   * if the database cannot be read. Set when GitHub Actions also deploys the
-   * project: migrations it applied are not in this computer's record.
-   */
-  databaseFirst?: boolean;
-}
-
-export interface MigrationRunResult {
-  status: 'applied' | 'skipped' | 'no-changes' | 'declined';
-  /** Analysis of the files not applied before this run. */
-  analysis?: MigrationAnalysis;
-  hash?: string;
-  /** Fingerprints of every migration file, once applied. */
-  appliedFiles?: string[];
-  message?: string;
-}
-
-/** Picks the package runner that matches the project's lockfile. */
-async function packageRunner(projectRoot: string): Promise<{ command: string; prefix: string[] }> {
-  if (await pathExists(join(projectRoot, 'pnpm-lock.yaml'))) {
-    return { command: 'pnpm', prefix: ['exec'] };
-  }
-  if (await pathExists(join(projectRoot, 'yarn.lock'))) {
-    return { command: 'yarn', prefix: [] };
-  }
-  if (await pathExists(join(projectRoot, 'bun.lockb'))) {
-    return { command: 'bunx', prefix: [] };
-  }
-  return { command: 'npx', prefix: ['--no-install'] };
 }
 
 /**
@@ -408,7 +315,9 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // Already-applied files were checked (and confirmed) when they first ran.
-  const { pending, fromDatabase } = await pendingFiles(files, options, projectRoot, migrationsDir);
+  const { pending, fromDatabase } = await pendingFiles(files, options, options.readApplied, async (all, applied) =>
+    pendingFromDatabase(all, applied, await readJournal(projectRoot, migrationsDir)),
+  );
   const analysis = analyzeSqlFiles(pending);
   const hash = hashMigrations(files);
 
@@ -417,37 +326,13 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // --- 3. Gate on destructive changes -------------------------------------
-  if (analysis.destructive.length > 0) {
-    logger.print('');
-    logger.failure('This migration contains destructive statements:');
-    for (const finding of analysis.destructive) {
-      logger.print(`    ${finding.file ?? ''}`);
-      logger.print(`      ${finding.message}`);
-      logger.print(`      ${finding.statement}`);
-    }
-    logger.print('');
-
-    const preview = options.database === 'preview';
-    const approved = await ui.confirmDangerous({
-      message: `This will permanently delete data from your ${preview ? 'preview' : 'production'} database.`,
-      detail: 'vibe-deploy never runs a destructive migration without an explicit confirmation.',
-      force: options.force,
-      // A destructive migration is irreversible: a yes/no is not enough.
-      phrase: preview ? 'DELETE PREVIEW DATA' : 'DELETE PRODUCTION DATA',
-    });
-
-    if (!approved) {
-      return {
-        status: 'declined',
-        analysis,
-        hash,
-        message: 'Destructive migration declined - the database was not modified.',
-      };
-    }
-  }
-
-  for (const finding of analysis.risky) {
-    logger.warn(`${finding.rule}: ${finding.message}`);
+  if (!(await confirmDestructive(analysis, options))) {
+    return {
+      status: 'declined',
+      analysis,
+      hash,
+      message: 'Destructive migration declined - the database was not modified.',
+    };
   }
 
   // --- 4. Apply ------------------------------------------------------------
@@ -475,37 +360,4 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   return { status: 'applied', analysis, hash, appliedFiles: files.map(migrationFingerprint) };
-}
-
-/**
- * Files not applied yet: from state's record when there is one, else from the
- * database itself (a CI run starts with no state), else all of them. With
- * `databaseFirst` the database is asked first and the record is the fallback.
- */
-async function pendingFiles<T extends { path: string; sql: string }>(
-  files: T[],
-  options: MigrationRunOptions,
-  projectRoot: string,
-  migrationsDir: string,
-): Promise<{ pending: T[]; fromDatabase: boolean }> {
-  const recorded = hasMigrationRecord(options.previous);
-  const fromRecord = () => ({ pending: pendingMigrations(files, options.previous), fromDatabase: false });
-  if (!options.readApplied || options.dryRun || (recorded && !options.databaseFirst)) return fromRecord();
-
-  const applied = await options.readApplied(options.databaseUrl).catch(() => null);
-  if (!applied) {
-    if (recorded) {
-      logger.warn("Could not read which migrations the database already has; using this computer's record instead.");
-      return fromRecord();
-    }
-    logger.warn('Could not read which migrations the database already has; every migration file is checked as new.');
-    return { pending: files, fromDatabase: false };
-  }
-  const pending = pendingFromDatabase(files, applied, await readJournal(projectRoot, migrationsDir));
-  logger.step(`The database has ${files.length - pending.length} of ${files.length} migration file(s) applied already`);
-  return { pending, fromDatabase: true };
-}
-
-function tail(text: string, lines: number): string {
-  return text.split('\n').slice(-lines).join('\n');
 }

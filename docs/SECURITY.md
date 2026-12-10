@@ -72,7 +72,7 @@ fails rather than leaving CI and your computer with different values. Every
 value is registered with the masker as the bundle loads, and also with the
 runner (`::add-mask::`), so it is hidden even in output vibe-deploy never sees
 (a build tool's). Migrations make the job connect to your Neon database to
-read Drizzle's `__drizzle_migrations` table, over TLS (a production deploy
+read Drizzle's `__drizzle_migrations` or Prisma's `_prisma_migrations` table, over TLS (a production deploy
 from your computer does the same once `vibe-deploy ci` has uploaded the
 secret).
 

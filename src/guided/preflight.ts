@@ -24,6 +24,14 @@ import { readState } from '../deployment/state.js';
 import type { ProjectAnalysis } from '../detection/requirements.js';
 import { analyzeSqlFiles } from '../migrations/safety.js';
 import { detectDrizzle, pendingMigrations, drizzleRoot, readMigrationFiles } from '../migrations/drizzle.js';
+import {
+  detectPrisma,
+  prismaProviderProblem,
+  prismaRoot,
+  prismaVariableWarning,
+  readPrismaMigrations,
+  schemaNewerThanMigrations,
+} from '../migrations/prisma.js';
 import { enabledProviders, getProvider } from '../providers/registry.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { hasCommand, run, runCapture } from '../utils/exec.js';
@@ -287,21 +295,72 @@ async function databaseChecks(
   if (config.services.database !== 'neon') return [];
   const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok' }];
 
-  if (config.services.orm !== 'drizzle') return checks;
+  if (config.services.orm === 'none') return checks;
 
-  const drizzle = await detectDrizzle(projectRoot, config);
-  if (!drizzle.configPath || !drizzle.hasDrizzleKit) {
-    checks.push({
-      group: 'Database',
-      label: 'Database updates',
-      status: 'warn',
-      detail: "Your database won't be updated automatically (Drizzle isn't fully set up in this project).",
-      technical: !drizzle.configPath ? 'No drizzle.config.ts found.' : 'drizzle-kit is not a dependency.',
-    });
-    return checks;
+  let files: Array<{ path: string; sql: string }>;
+  if (config.services.orm === 'prisma') {
+    const prisma = await detectPrisma(projectRoot, config);
+    if (!prisma.schemaPath || !prisma.hasPrismaCli) {
+      checks.push({
+        group: 'Database',
+        label: 'Database updates',
+        status: 'warn',
+        detail: "Your database won't be updated automatically (Prisma isn't fully set up in this project).",
+        technical: !prisma.schemaPath ? 'No Prisma schema found.' : 'prisma is not a dependency.',
+      });
+      return checks;
+    }
+    const problem = prismaProviderProblem(prisma);
+    if (problem) {
+      checks.push({
+        group: 'Database',
+        label: 'Database type',
+        status: 'fail',
+        detail: "Your Prisma schema is set up for a different kind of database, so its updates can't run on Neon (PostgreSQL).",
+        technical: problem,
+      });
+      return checks;
+    }
+    const root = await prismaRoot(projectRoot, config);
+    const prismaFiles = prisma.migrationsDir ? await readPrismaMigrations(root, prisma.migrationsDir) : [];
+    const variables = prismaVariableWarning(prisma, config);
+    if (variables) {
+      checks.push({
+        group: 'Database',
+        label: 'Database address names',
+        status: 'warn',
+        detail: "Your app looks for its database address under a name I don't set yet.",
+        technical: variables,
+      });
+    }
+    if (prismaFiles.length === 0 || (await schemaNewerThanMigrations(root, prisma, prismaFiles))) {
+      checks.push({
+        group: 'Database',
+        label: 'Database changes saved',
+        status: 'warn',
+        detail:
+          prismaFiles.length === 0
+            ? 'Your app has no saved database changes (Prisma migrations) yet. Ask your AI assistant to run "npx prisma migrate dev --name init" and commit the result.'
+            : 'Your database design changed after the last saved database change. If you changed a model, ask your AI assistant to run "npx prisma migrate dev" and commit the result.',
+        technical: `${prisma.schemaPath} vs ${prisma.migrationsDir}/`,
+      });
+    }
+    files = prismaFiles;
+  } else {
+    const drizzle = await detectDrizzle(projectRoot, config);
+    if (!drizzle.configPath || !drizzle.hasDrizzleKit) {
+      checks.push({
+        group: 'Database',
+        label: 'Database updates',
+        status: 'warn',
+        detail: "Your database won't be updated automatically (Drizzle isn't fully set up in this project).",
+        technical: !drizzle.configPath ? 'No drizzle.config.ts found.' : 'drizzle-kit is not a dependency.',
+      });
+      return checks;
+    }
+    files = drizzle.migrationsDir ? await readMigrationFiles(await drizzleRoot(projectRoot, config), drizzle.migrationsDir) : [];
   }
 
-  const files = drizzle.migrationsDir ? await readMigrationFiles(await drizzleRoot(projectRoot, config), drizzle.migrationsDir) : [];
   const state = await readState(projectRoot);
   // Same rule as the deploy: only files not applied yet (to the database this
   // deploy migrates) are checked.

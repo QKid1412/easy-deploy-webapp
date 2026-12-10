@@ -32,7 +32,10 @@ import { backendHost, enabledProviders, webHost } from '../providers/registry.js
 import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
-import { readAppliedFromDatabase, runMigrations, type AppliedReader } from '../migrations/drizzle.js';
+import { readAppliedFromDatabase, type AppliedReader } from '../migrations/drizzle.js';
+import { readPrismaAppliedFromDatabase, type PrismaAppliedReader } from '../migrations/prisma.js';
+import type { MigrationRunner } from '../migrations/common.js';
+import { ormTitle, runOrmMigrations } from '../migrations/orm.js';
 import { inGitHubActions } from '../ci/runner.js';
 import { warnIfCiBundleStale } from '../ci/bundle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
@@ -75,12 +78,14 @@ export interface DeployOptions {
   provisionOnly?: boolean;
   /** Receives a coarse event as each pipeline stage starts and ends. */
   onProgress?: (event: ProgressEvent) => void;
-  /** Replaces the Drizzle migration runner (tests). */
-  migrate?: typeof runMigrations;
+  /** Replaces the Drizzle / Prisma migration runner (tests). */
+  migrate?: MigrationRunner;
   /** Replaces the post-deploy health check (tests). */
   verify?: typeof verifyDeployment;
-  /** Replaces the database read of applied migrations (tests). */
+  /** Replaces the database read of applied Drizzle migrations (tests). */
   readApplied?: AppliedReader;
+  /** Replaces the database read of applied Prisma migrations (tests). */
+  readPrismaApplied?: PrismaAppliedReader;
 }
 
 export interface DeployResult {
@@ -422,7 +427,7 @@ async function runStages(
   let migrationDetail: string | undefined;
 
   if (runsMigrations(config)) {
-    logger.section('Drizzle');
+    logger.section(ormTitle(config));
     tracker.start('migrations');
     const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
     // A preview deploy migrates the preview branch, never production.
@@ -446,7 +451,11 @@ async function runStages(
             taken.backup = await backupBeforeMigrating(context, { database, migrations: pending, appliedBefore: applied });
           }
         : undefined;
-      const result = await (options.migrate ?? runMigrations)({
+      // A CI run starts with no state: the database says what is applied.
+      // When CI also deploys production, this computer's record misses what
+      // CI applied, so the production database is asked here too.
+      const readDatabase = inGitHubActions() || (ciDeploys && !preview);
+      const result = await (options.migrate ?? runOrmMigrations)({
         projectRoot: options.projectRoot,
         config,
         databaseUrl,
@@ -456,11 +465,8 @@ async function runStages(
         force: options.force,
         previous: preview ? context.state.neon?.previewMigrations : context.state.migrations,
         beforeApply,
-        // A CI run starts with no state: the database says what is applied.
-        // When CI also deploys production, this computer's record misses what
-        // CI applied, so the production database is asked here too.
-        readApplied:
-          options.readApplied ?? (inGitHubActions() || (ciDeploys && !preview) ? readAppliedFromDatabase : undefined),
+        readApplied: options.readApplied ?? (readDatabase ? readAppliedFromDatabase : undefined),
+        readPrismaApplied: options.readPrismaApplied ?? (readDatabase ? readPrismaAppliedFromDatabase : undefined),
         databaseFirst: ciDeploys && !preview,
       });
 
@@ -480,7 +486,7 @@ async function runStages(
         });
       } else if (result.status === 'declined') {
         throw new VibeError('Deployment stopped before the database was modified', {
-          provider: 'drizzle',
+          provider: config.services.orm === 'prisma' ? 'prisma' : 'drizzle',
           reason: result.message,
           fix: [
             'Review the destructive statements listed above.',

@@ -13,7 +13,7 @@ no account to create, no telemetry.
 | Vercel | Hosts your website | Your app has a website |
 | Render | Runs a server: an API, or a whole app in Docker | Your app has a backend |
 | GitHub | Keeps a private copy of your code | Recommended; required for Render |
-| Neon | PostgreSQL database (with Drizzle migrations) | Your app saves data |
+| Neon | PostgreSQL database (with Drizzle or Prisma migrations) | Your app saves data |
 | Stripe | Payments | Your app sells something |
 | Cloudflare R2 | File storage | Your app accepts uploads |
 | Resend | Email | Your app sends email |

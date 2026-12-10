@@ -109,6 +109,11 @@ and every configured provider, and prints a fix for each problem. Add
 | `drizzle-kit generate failed` | A schema error: `npx drizzle-kit generate --config drizzle.config.ts`. |
 | `Database migration failed` | The output names the failing statement. The database may be partly migrated; fix and redeploy. |
 | `Migrations are disabled in vibe.config.ts.` / `No drizzle.config.ts found …` / `drizzle-kit is not a dependency …` | Migrations skipped. For the last: `npm install -D drizzle-kit`. |
+| `No Prisma schema found …` / `prisma is not a dependency …` | Migrations skipped. Put the schema where Prisma looks (or set `migrations.configPath`); `npm install -D prisma`. |
+| `This Prisma schema is not for PostgreSQL` | `migration_lock.toml` or the datasource names another database (mysql, sqlite…); Neon is Postgres. Set `provider = "postgresql"`, move the old migrations folder aside, run `npx prisma migrate dev --name init` on your computer, commit. |
+| `A Prisma migration failed earlier, so no migration can run` | `_prisma_migrations` has a migration that started and never finished. Undo or finish its changes by hand, then on your computer, with `DATABASE_URL` set to that database's direct URL: `npx prisma migrate resolve --rolled-back "<name>"` (undone) or `--applied "<name>"` (finished). Deploy again. |
+| `… changed after the newest migration` (warning) / `No Prisma migrations in …` (warning) | A model may have changed with no migration made; a deploy applies committed migrations only. `npx prisma migrate dev --name <change>` on your computer, commit, deploy. |
+| `Prisma reads DIRECT_URL, which this deploy does not set` (dry-run warning) | Set `database.neon.variables` to the names in the message, or re-run `vibe-deploy init`. |
 | `too many connections` (from Postgres, in your app) | The app uses the direct URL at runtime. Read `DATABASE_URL` (pooled when `database.neon.pooled` is true, the default), not `DATABASE_URL_UNPOOLED`. |
 
 ## Stripe

@@ -192,7 +192,7 @@ it: [SECURITY.md](SECURITY.md#github-actions).
 
 **The workflow.** On a push to the production branch, or a manual run
 (*Actions → vibe-deploy → Run workflow*) of that branch: Ubuntu, Node 22, the
-app's dependencies when Drizzle migrations run (drizzle-kit needs them), then
+app's dependencies when migrations run (drizzle-kit or prisma needs them), then
 vibe-deploy itself at the commit this computer runs
 (`npm install --global git+https://github.com/<owner>/<repo>.git#<sha>`; its
 `prepare` script builds it), then `vibe-deploy deploy --production`. Deploys
@@ -214,7 +214,9 @@ repository.
   another migrations table or schema, every file counts as new. A destructive
   migration stops the job: run that deploy from your computer. A schema change
   without a committed migration file stops it too: run `drizzle-kit generate`
-  locally and commit the result.
+  locally and commit the result. With Prisma, the record is `_prisma_migrations`;
+  a migration it shows as failed stops the job
+  ([Prisma ORM](PROVIDERS.md#prisma-orm)).
 - Neon backup branches made in CI are not recorded anywhere, so
   `migrations.keepBackups` cannot delete them: remove old `vibe-backup-…`
   branches in the Neon console now and then.

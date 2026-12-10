@@ -69,7 +69,7 @@ export interface NeonBackupState {
   /** The point in the parent's history the copy starts from, when Neon reports it. */
   parentLsn?: string;
   database: 'production' | 'preview';
-  /** Migration files that were about to be applied (paths relative to the Drizzle root). */
+  /** Migration files that were about to be applied (paths relative to the Drizzle / Prisma root). */
   migrations: string[];
   /**
    * This database's migration record before them (`appliedFiles`, empty when

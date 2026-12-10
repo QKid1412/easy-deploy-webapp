@@ -211,7 +211,7 @@ export const PROVIDER_GUIDES: Record<ProviderId, ProviderGuide> = {
       'create the database',
       'connect it to Vercel',
       'generate the database address your app uses',
-      'configure Drizzle',
+      'work with your Drizzle or Prisma setup',
       'run safe database updates',
     ],
   },
@@ -327,7 +327,7 @@ export const CONCEPTS: ConceptGuide[] = [
     title: 'What is a database migration?',
     answer:
       'When you change the shape of your data (for example, adding a "phone number" field), the live database has to be updated to match. Vibe Deploy does this for you, and stops to ask first if an update would delete any data.',
-    aliases: ['migration', 'schema', 'drizzle'],
+    aliases: ['migration', 'schema', 'drizzle', 'prisma'],
   },
   {
     id: 'rollback',

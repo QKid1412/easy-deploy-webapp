@@ -17,6 +17,7 @@ target being deployed.
 | --- | --- | --- | --- | --- |
 | `DATABASE_URL` | Neon, pooled (direct if `pooled: false`); [which branch](#which-database-each-target-gets) | yes | `database.neon.app` (default web) | Neon enabled |
 | `DATABASE_URL_UNPOOLED` | Neon, direct - for migrations | yes | same | `pooled` is true (the default) |
+| `DIRECT_URL` (Prisma) | the direct URL above, under the name a Prisma schema's `directUrl = env("DIRECT_URL")` reads: `init` sets `database.neon.variables.direct` to it ([Prisma ORM](PROVIDERS.md#prisma-orm)) | yes | same | as `DATABASE_URL_UNPOOLED`, which it replaces |
 | `STRIPE_SECRET_KEY` | Stripe, the project's environment | yes | `payments.stripe.app` (default) | Stripe enabled |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint | yes | same | webhook enabled and its signing secret is on this machine |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Stripe | no | same, plus the website when that is `"backend"` | a publishable key was stored at setup |

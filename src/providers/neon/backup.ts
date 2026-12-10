@@ -1,7 +1,7 @@
 /**
  * A Neon backup right before migrations are applied.
  *
- * When Drizzle is about to apply at least one pending migration to a Neon
+ * When Drizzle or Prisma is about to apply at least one pending migration to a Neon
  * database, the branch being migrated (production's, or the preview branch on
  * a preview deploy) is first copied to a new branch named
  * "vibe-backup-<UTC yyyymmdd-hhmmss>". The copy has no compute, so it costs

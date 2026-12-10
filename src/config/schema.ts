@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { looksSecret, secretValueKind } from '../environment/manifest.js';
 
 export const DATABASE_PROVIDERS = ['neon', 'none'] as const;
-export const ORM_PROVIDERS = ['drizzle', 'none'] as const;
+export const ORM_PROVIDERS = ['drizzle', 'prisma', 'none'] as const;
 export const PAYMENT_PROVIDERS = ['stripe', 'none'] as const;
 export const STORAGE_PROVIDERS = ['r2', 'none'] as const;
 export const EMAIL_PROVIDERS = ['resend', 'none'] as const;
@@ -310,11 +310,14 @@ export const vibeConfigSchema = z.object({
   migrations: z
     .object({
       enabled: z.boolean().default(true),
-      /** Path to drizzle.config.ts, relative to the project root. */
+      /**
+       * Drizzle: path to drizzle.config.ts. Prisma: path to the schema file or
+       * folder. Relative to the project root; detected when left out.
+       */
       configPath: z.string().optional(),
-      /** Directory holding generated SQL migrations. */
-      directory: z.string().default('drizzle'),
-      /** Generate migrations from the schema before applying them. */
+      /** Directory holding the SQL migrations. Detected when left out (Drizzle: "drizzle"). */
+      directory: z.string().optional(),
+      /** Drizzle only: generate migrations from the schema before applying them. */
       generate: z.boolean().default(true),
       /**
        * Destructive statements always require an explicit confirmation.
@@ -440,9 +443,9 @@ export function parseConfig(value: unknown): ConfigParseResult {
 }
 
 /** Cross-field rules that the shape-level schema cannot express. */
-/** Drizzle migrations run on deploy: Drizzle is the ORM and migrations are not switched off. */
+/** Migrations run on deploy: the ORM is Drizzle or Prisma and migrations are not switched off. */
 export function runsMigrations(config: VibeConfig): boolean {
-  return config.services.orm === 'drizzle' && config.migrations?.enabled !== false;
+  return config.services.orm !== 'none' && config.migrations?.enabled !== false;
 }
 
 /** The Neon branch for preview and development settings, or null when switched off. */
@@ -566,10 +569,10 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     }
   }
 
-  if (config.services.orm === 'drizzle' && config.services.database === 'none') {
+  if (config.services.orm !== 'none' && config.services.database === 'none') {
     issues.push({
       path: 'services.orm',
-      message: 'Drizzle is enabled but no database is selected. Set services.database to "neon".',
+      message: `${config.services.orm === 'prisma' ? 'Prisma' : 'Drizzle'} is enabled but no database is selected. Set services.database to "neon".`,
     });
   }
 

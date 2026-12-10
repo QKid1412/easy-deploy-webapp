@@ -15,6 +15,7 @@ import { parseConfig, type VibeConfig } from '../../config/schema.js';
 import { DISPLAY_SIGNALS, detectProject, type DetectionResult } from '../../detection/detect.js';
 import { getCredentials, listConfiguredProviders } from '../../credentials/manager.js';
 import { NEON_REGIONS } from '../../providers/neon/client.js';
+import { detectPrisma, prismaVariables } from '../../migrations/prisma.js';
 import { bucketName, isEmail, repoName, slugify } from '../../utils/slug.js';
 import { VibeError } from '../../utils/errors.js';
 import { readGitState } from '../../utils/git.js';
@@ -128,7 +129,7 @@ function renderDetection(detection: DetectionResult): void {
       ? `Render backend - ${detection.backend.label}${detection.backend.rootDirectory ? ` (${detection.backend.rootDirectory}/)` : ''}`
       : null,
     suggestion.database === 'neon' ? 'Neon' : null,
-    suggestion.orm === 'drizzle' ? 'Drizzle' : null,
+    suggestion.orm === 'drizzle' ? 'Drizzle' : suggestion.orm === 'prisma' ? 'Prisma' : null,
     suggestion.payments === 'stripe' ? 'Stripe' : null,
     suggestion.storage === 'r2' ? 'Cloudflare R2' : null,
     suggestion.email === 'resend' ? 'Resend' : null,
@@ -184,10 +185,11 @@ async function runWizard(
   const orm =
     database === 'none'
       ? ('none' as const)
-      : await ui.select<'drizzle' | 'none'>({
+      : await ui.select<'drizzle' | 'prisma' | 'none'>({
           message: 'ORM',
           options: [
             { value: 'drizzle', label: 'Drizzle' },
+            { value: 'prisma', label: 'Prisma' },
             { value: 'none', label: 'None' },
           ],
           initialValue: defaults.orm,
@@ -430,7 +432,12 @@ export async function buildConfig(
         databaseName: current?.database?.neon.databaseName ?? 'neondb',
         pooled: current?.database?.neon.pooled ?? true,
         app: current?.database?.neon.app ?? detection.databaseApp,
-        variables: current?.database?.neon.variables,
+        variables: await neonVariables(
+          projectRoot,
+          services,
+          current,
+          current?.deployment.rootDirectory ?? detection.webRoot ?? undefined,
+        ),
       },
     };
   }
@@ -560,6 +567,17 @@ export async function buildConfig(
       backup: current?.migrations?.backup ?? true,
       keepBackups: current?.migrations?.keepBackups ?? 2,
     };
+  } else if (services.orm === 'prisma') {
+    // Paths are found from the schema; ones set for Prisma before are kept.
+    const kept = current?.services.orm === 'prisma' ? current.migrations : undefined;
+    draft.migrations = {
+      enabled: true,
+      ...(kept?.configPath ? { configPath: kept.configPath } : {}),
+      ...(kept?.directory ? { directory: kept.directory } : {}),
+      allowDestructive: false,
+      backup: current?.migrations?.backup ?? true,
+      keepBackups: current?.migrations?.keepBackups ?? 2,
+    };
   }
 
   const parsed = parseConfig(draft);
@@ -571,6 +589,27 @@ export async function buildConfig(
   }
 
   return parsed.config;
+}
+
+/**
+ * The variable names Neon sets. Names already chosen are kept; a Prisma
+ * project gets the ones its schema reads (e.g. DIRECT_URL for `directUrl`).
+ */
+async function neonVariables(
+  projectRoot: string,
+  services: VibeConfig['services'],
+  current: VibeConfig | undefined,
+  rootDirectory: string | undefined,
+): Promise<{ pooled: string; direct: string } | undefined> {
+  const existing = current?.database?.neon.variables;
+  const customised = existing && (existing.pooled !== 'DATABASE_URL' || existing.direct !== 'DATABASE_URL_UNPOOLED');
+  if (customised || services.orm !== 'prisma') return existing;
+  const setup = await detectPrisma(projectRoot, {
+    deployment: { rootDirectory },
+    services,
+    migrations: current?.services.orm === 'prisma' ? current.migrations : undefined,
+  });
+  return setup.schemaPath ? prismaVariables(setup) : existing;
 }
 
 /** Lists Neon projects so the user can attach to an existing database. */
@@ -631,7 +670,7 @@ async function writeConfiguration(
   }
   if (config.services.github) logger.print(`  ${colors.green('✓')} GitHub`);
   if (config.services.database === 'neon') logger.print(`  ${colors.green('✓')} Neon PostgreSQL`);
-  if (config.services.orm === 'drizzle') logger.print(`  ${colors.green('✓')} Drizzle ORM`);
+  if (config.services.orm !== 'none') logger.print(`  ${colors.green('✓')} ${config.services.orm === 'prisma' ? 'Prisma' : 'Drizzle'} ORM`);
   if (config.services.payments === 'stripe') logger.print(`  ${colors.green('✓')} Stripe`);
   if (config.services.storage === 'r2') logger.print(`  ${colors.green('✓')} Cloudflare R2`);
   if (config.services.email === 'resend') logger.print(`  ${colors.green('✓')} Resend`);
