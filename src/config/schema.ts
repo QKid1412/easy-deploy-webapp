@@ -32,7 +32,7 @@ const SECRET_VALUE_PATTERN =
   /^(sk_(live|test)_|rk_(live|test)_|whsec_|re_[A-Za-z0-9]{16,}|gh[pousr]_|github_pat_)|:\/\/[^\s:@/]+:[^\s@/]+@/;
 
 const publicEnvSchema = z
-  .record(z.string())
+  .record(z.string(), z.string())
   .refine(
     // The same name rule a deploy applies to public variables.
     (record) => Object.keys(record).every((key) => !looksSecret(key)),
@@ -119,7 +119,7 @@ export const renderServiceSchema = z
   .superRefine((value, ctx) => {
     if (value.runtime !== 'docker' && (!value.buildCommand || !value.startCommand)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: `buildCommand and startCommand are required for the "${value.runtime}" runtime`,
         path: [value.buildCommand ? 'startCommand' : 'buildCommand'],
       });
@@ -154,7 +154,7 @@ export const vibeConfigSchema = z.object({
        */
       analytics: z.boolean().default(true),
     })
-    .default({ provider: 'vercel', domains: [], analytics: true }),
+    .prefault({ provider: 'vercel', domains: [], analytics: true }),
 
   services: z
     .object({
@@ -165,7 +165,7 @@ export const vibeConfigSchema = z.object({
       storage: z.enum(STORAGE_PROVIDERS).default('none'),
       email: z.enum(EMAIL_PROVIDERS).default('none'),
     })
-    .default({
+    .prefault({
       github: true,
       database: 'none',
       orm: 'none',
@@ -220,9 +220,9 @@ export const vibeConfigSchema = z.object({
               pooled: ENV_KEY.default('DATABASE_URL'),
               direct: ENV_KEY.default('DATABASE_URL_UNPOOLED'),
             })
-            .default({ pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' }),
+            .prefault({ pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' }),
         })
-        .default({
+        .prefault({
           region: 'aws-us-east-2',
           branch: 'main',
           databaseName: 'neondb',
@@ -261,9 +261,9 @@ export const vibeConfigSchema = z.object({
             })
             // Parsed through the object above, so its defaults (including the
             // six events) apply when the block is left out.
-            .default({}),
+            .prefault({}),
         })
-        .default({ environment: 'test', createProducts: false, products: [] }),
+        .prefault({ environment: 'test', createProducts: false, products: [] }),
     })
     .optional(),
 
@@ -279,7 +279,7 @@ export const vibeConfigSchema = z.object({
           /** Which app gets the R2 keys. Default: the website (the backend when there is none). */
           app: z.enum(APP_TARGETS).optional(),
         })
-        .default({ publicAccess: 'private', createIfMissing: true }),
+        .prefault({ publicAccess: 'private', createIfMissing: true }),
     })
     .optional(),
 
@@ -297,7 +297,7 @@ export const vibeConfigSchema = z.object({
           /** Which app gets the Resend key. Default: the website (the backend when there is none). */
           app: z.enum(APP_TARGETS).optional(),
         })
-        .default({}),
+        .prefault({}),
     })
     .optional(),
 
@@ -325,9 +325,9 @@ export const vibeConfigSchema = z.object({
        * Non-secret values for the website, e.g. feature flags. May reference
        * {{web.url}} and {{backend.url}}, filled in during the deploy.
        */
-      public: publicEnvSchema.default({}),
+      public: publicEnvSchema.prefault({}),
       /** Non-secret values for the backend service. Same rules and placeholders. */
-      backend: publicEnvSchema.default({}),
+      backend: publicEnvSchema.prefault({}),
       /**
        * Variable names that must be set for the website or the backend (by a
        * provider, a secret, or env.public / env.backend). A missing one stops the deploy.
@@ -342,7 +342,7 @@ export const vibeConfigSchema = z.object({
       /** Repo-relative globs to skip, for harmless look-alikes such as fake keys in tests. */
       allow: z.array(z.string()).default([]),
     })
-    .default({ allow: [] }),
+    .prefault({ allow: [] }),
 
   /**
    * Growth integrations. Every value here is public by design - it ships in
@@ -375,7 +375,7 @@ export const vibeConfigSchema = z.object({
             })
             .optional(),
         })
-        .default({}),
+        .prefault({}),
     })
     .optional(),
 
