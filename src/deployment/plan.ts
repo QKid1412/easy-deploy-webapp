@@ -4,7 +4,13 @@
  * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
  * only: no resource is created and no credential is written.
  */
-import { migratesPreviewBranch, neonPreviewBranch, runsMigrations, type VibeConfig } from '../config/schema.js';
+import {
+  migratesPreviewBranch,
+  migrationBackups,
+  neonPreviewBranch,
+  runsMigrations,
+  type VibeConfig,
+} from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
@@ -78,6 +84,18 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
       warnings.push('drizzle-kit is not a project dependency - migrations will be skipped.');
       actions.push({ provider: 'drizzle', kind: 'skip', title: 'Skip migrations (drizzle-kit missing)' });
     } else {
+      const backups = migrationBackups(config);
+      if (backups) {
+        const branch = migratesPreviewBranch(config, context.target)
+          ? (neonPreviewBranch(config) as string)
+          : (config.database?.neon.branch ?? 'main');
+        actions.push({
+          provider: 'neon',
+          kind: 'create',
+          title: `Back up Neon branch "${branch}" to "vibe-backup-<UTC time>" before applying migrations`,
+          detail: `Only when migrations are pending; no compute, storage only. Keeps the newest ${backups.keep} backup(s) of this database vibe-deploy made, deleting older ones. If the backup fails, nothing is migrated.`,
+        });
+      }
       actions.push({
         provider: 'drizzle',
         kind: 'update',
@@ -160,6 +178,7 @@ export function buildSteps(
   if (config.services.email === 'resend') steps.push('Configure Resend');
   steps.push('Configure environment variables');
   if (runsMigrations(config)) {
+    if (migrationBackups(config)) steps.push('Back up the database to a Neon branch (when migrations are pending)');
     steps.push(migratesPreviewBranch(config, target) ? `Run database migrations (on the "${previewBranch}" branch)` : 'Run database migrations');
   }
   if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);

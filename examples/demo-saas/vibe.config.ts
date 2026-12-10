@@ -85,7 +85,9 @@ export default {
     enabled: true,
     directory: "drizzle",
     generate: true,
-    allowDestructive: false
+    allowDestructive: false,
+    backup: true,
+    keepBackups: 2
   },
   healthCheckPath: "/api/health"
 };

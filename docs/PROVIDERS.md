@@ -245,7 +245,8 @@ matches → a branch with that name → create one, with a read-write compute.
 `false` turns it off: every target gets production, as before. A Render
 backend has one environment and always gets production. Neon plans limit
 branches per project; at the limit the deploy stops with
-`branch limit reached` rather than fall back to production.
+`branch limit reached` rather than fall back to production. Backup branches
+made before migrations also count: see [Drizzle ORM](#drizzle-orm).
 
 Connection strings contain a password, so they are fetched on every deploy,
 registered with the masker, and never written into the project.
@@ -293,13 +294,33 @@ the deploy until confirmed - see
 Skipped, with a message, when `migrations.enabled` is false, there is no
 `drizzle.config.ts`, or `drizzle-kit` is not a dependency.
 
+**Backup first (Neon):** when at least one file is pending (not recorded as
+applied to that database) and the destructive check has passed, the branch
+about to be migrated (production's, or the preview branch on a preview
+deploy) is copied to a new branch `vibe-backup-<UTC yyyymmdd-hhmmss>`, right
+before `drizzle-kit migrate`. The copy has no compute: no compute cost, but it
+counts toward the plan's branches per project (10 on Free and Launch; extra
+branches are billed on paid plans) and keeps the data it holds in storage. It
+is recorded in `state.neon.backups` (branch, parent branch, time, LSN, the
+pending files, the previous migration record), and the deploy prints how to
+restore from it: the backup is a restore source for `neonctl branches restore`
+or the API, not for the console's Backup & Restore page (root branches only),
+where production can instead be restored from its own history within the
+plan's history window. Nothing pending, or a dry run, makes no backup. If the backup cannot be created, nothing is migrated and the
+deploy stops (`Database backup failed - nothing was migrated`). After a
+backup, only the newest `keepBackups` of that database (production and preview
+are counted separately) are kept; older ones **recorded in state** are
+deleted, never another branch, and a failed delete is only a warning.
+
 ```ts
 migrations: {
   enabled: true,
   configPath: "drizzle.config.ts",  // optional
   directory: "drizzle",
   generate: true,
-  allowDestructive: false           // cannot be set to true
+  allowDestructive: false,          // cannot be set to true
+  backup: true,                     // Neon only: back up before applying
+  keepBackups: 2                    // 1-10, per database
 }
 ```
 

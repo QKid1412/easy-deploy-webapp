@@ -36,6 +36,7 @@ export type ErrorKind =
   | 'git-push'
   | 'cli-missing'
   | 'migration-declined'
+  | 'backup-failed'
   | 'environment'
   | 'config'
   | 'non-interactive'
@@ -119,6 +120,8 @@ export function classifyError(error: unknown): ErrorKind {
   if (status === 403 || /forbidden|lack the required scope|permission|not allowed/.test(text)) {
     return 'permission';
   }
+  // Before plan-limit: a backup that hit Neon's branch limit needs its own advice.
+  if (/database backup failed/.test(text)) return 'backup-failed';
   if (status === 402 || /quota|plan limit|limit reached|exceeded|upgrade your plan|payment required/.test(text)) {
     return 'plan-limit';
   }
@@ -310,6 +313,17 @@ export function explainError(error: unknown, providerHint?: ProviderId): Friendl
         advice:
           'Ask your AI assistant to change the schema so no columns or tables are removed, or confirm the deletion if it is intended.',
         actions: compact([DETAILS, RETRY, EXIT]),
+      };
+    case 'backup-failed':
+      return {
+        ...base,
+        headline: "I couldn't back up your database, so I didn't change it.",
+        explanation:
+          'Before updating your database I save a copy in Neon, so a bad update can be undone. Neon would not make the copy. Your data is untouched.',
+        advice: /limit|quota/i.test(technicalText(error))
+          ? 'Your Neon plan has a limit on database branches. Open Neon, delete branches you no longer need, then try again.'
+          : 'Try again. If it keeps failing, you can turn the backup off with migrations.backup: false in vibe.config.ts.',
+        actions: compact([RETRY, dashboard, DETAILS, EXIT]),
       };
     case 'environment':
       return {

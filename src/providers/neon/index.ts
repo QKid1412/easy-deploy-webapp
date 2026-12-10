@@ -36,6 +36,7 @@ import {
   type NeonBranch,
   NEON_API_KEY_URL,
   NEON_REGIONS,
+  isBranchLimitError,
   neonClient,
   regionLabel,
 } from './client.js';
@@ -513,15 +514,9 @@ class NeonProvider implements Provider {
   }
 }
 
-/**
- * Neon answers a branch create over the plan's limit with 422
- * BRANCHES_LIMIT_EXCEEDED ("branches limit exceeded"). Null for other errors.
- */
+/** The preview branch create hit the plan's branch limit; null for other errors. */
 function branchLimitError(error: unknown, name: string): VibeError | null {
-  if (!(error instanceof VibeError)) return null;
-  const text = `${error.reason ?? ''} ${error.message}`;
-  // 429 is a rate limit: transient, not the plan's branch allowance.
-  if (error.status === 429 || !/limit|quota/i.test(text)) return null;
+  if (!isBranchLimitError(error)) return null;
   return new VibeError(`Neon could not create the preview branch "${name}": branch limit reached`, {
     provider: 'neon',
     reason: `Neon said: "${error.reason ?? error.message}". Your Neon plan allows a limited number of branches per project.`,

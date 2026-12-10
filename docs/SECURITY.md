@@ -170,9 +170,11 @@ provider credentials only - revoke tokens in each provider's dashboard.
 
 **Existing resources.** vibe-deploy adopts rather than replaces: it reuses an
 existing GitHub remote, never re-points a Vercel git link, and never deletes a
-repository, project, database, bucket or service. The only remote deletion is
-a Stripe webhook endpoint, when you agree to recreate it to get a new signing
-secret.
+repository, project, database, bucket or service. The only remote deletions
+are a Stripe webhook endpoint, when you agree to recreate it to get a new
+signing secret, and Neon backup branches vibe-deploy itself made before
+migrating (recorded in state) beyond `migrations.keepBackups` - see
+[PROVIDERS.md](PROVIDERS.md#drizzle-orm).
 
 ---
 

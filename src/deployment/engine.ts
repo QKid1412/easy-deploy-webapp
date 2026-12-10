@@ -7,7 +7,8 @@
  *   check (config, privacy gate, credentials)
  *   -> provision each enabled provider, in registry order
  *   -> environment (one manifest per deployed app, backend first)
- *   -> migrations -> deploy (backend, then website) -> verify
+ *   -> migrations (a Neon backup branch first, when files are pending)
+ *   -> deploy (backend, then website) -> verify
  *
  * Failures are reported with the provider's own message plus a fix, and the
  * engine records every resource id it creates as it goes, so a retry reuses
@@ -33,8 +34,10 @@ import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
+import { backupBeforeMigrating } from '../providers/neon/backup.js';
 import {
   migratesPreviewBranch,
+  migrationBackups,
   neonPreviewBranch,
   runsMigrations,
   validateConsistency,
@@ -42,7 +45,7 @@ import {
   type VibeConfig,
 } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
-import { readState, updateState, type ProjectState } from './state.js';
+import { readState, updateState, type NeonBackupState, type ProjectState } from './state.js';
 import { verifyDeployment } from './verify.js';
 
 /** Coarse pipeline stages, as reported to `onProgress`. */
@@ -409,6 +412,8 @@ async function runStages(
 
   // --- Migrations ---------------------------------------------------------
   let migrationStatus: string | undefined;
+  /** The step tracker's detail: the status, plus the backup branch when one was made. */
+  let migrationDetail: string | undefined;
 
   if (runsMigrations(config)) {
     logger.section('Drizzle');
@@ -426,18 +431,28 @@ async function runStages(
       migrationStatus = 'skipped';
     } else {
       if (preview) logger.info(`Migrating the preview database (Neon branch "${neonPreviewBranch(config)}")`);
+      const database = preview ? 'preview' : 'production';
+      // A Neon copy of the branch about to change, taken only when files are pending.
+      const taken: { backup?: NeonBackupState } = {};
+      const beforeApply = migrationBackups(config)
+        ? async (pending: string[]) => {
+            taken.backup = await backupBeforeMigrating(context, { database, migrations: pending });
+          }
+        : undefined;
       const result = await (options.migrate ?? runMigrations)({
         projectRoot: options.projectRoot,
         config,
         databaseUrl,
-        database: preview ? 'preview' : 'production',
+        database,
         dryRun: false,
         assumeYes: options.assumeYes,
         force: options.force,
         previous: preview ? context.state.neon?.previewMigrations : context.state.migrations,
+        beforeApply,
       });
 
       migrationStatus = result.status;
+      if (taken.backup) migrationDetail = `${result.status}, backup ${taken.backup.name}`;
 
       if (result.status === 'applied') {
         logger.success('Migration completed');
@@ -464,7 +479,7 @@ async function runStages(
         logger.skipped(result.message ?? `Migrations ${result.status}`);
       }
     }
-    await tracker.done('migrations', migrationStatus, migrationStatus !== 'applied');
+    await tracker.done('migrations', migrationDetail ?? migrationStatus, migrationStatus !== 'applied');
   }
 
   if (options.provisionOnly) {

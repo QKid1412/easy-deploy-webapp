@@ -557,6 +557,8 @@ export async function buildConfig(
       directory: current?.migrations?.directory ?? 'drizzle',
       generate: current?.migrations?.generate ?? true,
       allowDestructive: false,
+      backup: current?.migrations?.backup ?? true,
+      keepBackups: current?.migrations?.keepBackups ?? 2,
     };
   }
 

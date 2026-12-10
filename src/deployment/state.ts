@@ -48,6 +48,34 @@ export interface NeonState {
   previewBranchName?: string;
   /** Migrations applied to the preview branch; `migrations` is production's. */
   previewMigrations?: MigrationState;
+  /** Backup branches vibe-deploy made before migrating, oldest first. Only these are ever deleted. */
+  backups?: NeonBackupState[];
+}
+
+/**
+ * A Neon branch copied from the migrated branch right before migrations ran.
+ * Restoring means: restore `parentBranchId` from branch `id` (its head), or
+ * from the parent's own history at `createdAt` / `parentLsn`.
+ */
+export interface NeonBackupState {
+  /** The backup branch's id and name ("vibe-backup-<UTC yyyymmdd-hhmmss>"). */
+  id: string;
+  name: string;
+  /** When the copy was taken (ISO 8601, UTC). */
+  createdAt: string;
+  /** The branch that was backed up and then migrated: the one a restore targets. */
+  parentBranchId: string;
+  parentBranchName?: string;
+  /** The point in the parent's history the copy starts from, when Neon reports it. */
+  parentLsn?: string;
+  database: 'production' | 'preview';
+  /** Migration files that were about to be applied (paths relative to the Drizzle root). */
+  migrations: string[];
+  /**
+   * This database's migration record before them (`appliedFiles`): what to
+   * put back after a restore, so the next deploy checks those files again.
+   */
+  appliedBefore?: string[];
 }
 
 export interface StripeState {

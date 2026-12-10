@@ -8,7 +8,8 @@
  * Every .sql file not yet applied is analysed before `migrate` runs: a
  * migration that can destroy data stops and asks, and declining leaves the
  * database untouched. Files applied by an earlier deploy (recorded in
- * .vibe-deploy/state.json) are not asked about again.
+ * .vibe-deploy/state.json) are not asked about again. When files are pending,
+ * `beforeApply` (the engine's Neon backup) runs just before `migrate`.
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -174,6 +175,11 @@ export interface MigrationRunOptions {
   assumeYes: boolean;
   /** Skip the destructive-change confirmation. Only set by --force. */
   force: boolean;
+  /**
+   * Runs right before `drizzle-kit migrate`, only when files are pending,
+   * with their paths (e.g. the Neon backup). Throwing stops the run unmigrated.
+   */
+  beforeApply?: (pending: string[]) => Promise<void>;
 }
 
 export interface MigrationRunResult {
@@ -268,7 +274,8 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // Already-applied files were checked (and confirmed) when they first ran.
-  const analysis = analyzeSqlFiles(pendingMigrations(files, options.previous));
+  const pending = pendingMigrations(files, options.previous);
+  const analysis = analyzeSqlFiles(pending);
   const hash = hashMigrations(files);
 
   if (options.dryRun) {
@@ -310,6 +317,8 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // --- 4. Apply ------------------------------------------------------------
+  if (pending.length > 0) await options.beforeApply?.(pending.map((file) => file.path));
+
   const migrate = await run(
     runner.command,
     [...runner.prefix, 'drizzle-kit', 'migrate', '--config', setup.configPath],

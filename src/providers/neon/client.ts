@@ -6,7 +6,7 @@
  */
 import { HttpClient } from '../../utils/http.js';
 import { registerSecret } from '../../utils/mask.js';
-import { AuthError } from '../../utils/errors.js';
+import { AuthError, VibeError } from '../../utils/errors.js';
 import { requireCredentials } from '../../credentials/manager.js';
 import type { NeonCredentials } from '../../credentials/types.js';
 
@@ -39,6 +39,9 @@ export interface NeonBranch {
   id: string;
   name: string;
   parent_id?: string;
+  /** Where in the parent's history the branch starts (a Postgres LSN). */
+  parent_lsn?: string;
+  created_at?: string;
   primary?: boolean;
   default?: boolean;
   current_state?: string;
@@ -204,6 +207,32 @@ export class NeonClient {
     return response.branch;
   }
 
+  /**
+   * Creates a backup: a branch from `parentId` as of now, with no compute
+   * (Neon creates none when `endpoints` is omitted), so it costs storage but
+   * no compute time. Neon restores a branch from another branch's head with
+   * POST projects/{id}/branches/{branch_id}/restore { source_branch_id,
+   * preserve_under_name } (required while the target has children).
+   */
+  async createBackupBranch(input: { projectId: string; parentId: string; name: string }): Promise<NeonBranch> {
+    const response = await this.http.post<{ branch: NeonBranch }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches`,
+      { branch: { name: input.name, parent_id: input.parentId } },
+    );
+    return response.branch;
+  }
+
+  /**
+   * Deletes a branch permanently; one already gone (404) counts as deleted.
+   * Neon refuses the default branch, a protected branch and a branch with children.
+   */
+  async deleteBranch(projectId: string, branchId: string): Promise<void> {
+    await this.http.delete(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
+      { nullOn: [404] },
+    );
+  }
+
   async listDatabases(projectId: string, branchId: string): Promise<NeonDatabase[]> {
     const response = await this.http.get<{ databases: NeonDatabase[] }>(
       `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}/databases`,
@@ -256,6 +285,16 @@ export async function neonClient(): Promise<{ client: NeonClient; credentials: N
     });
   }
   return { client: new NeonClient(credentials.apiKey), credentials };
+}
+
+/**
+ * True when a branch create failed on the plan's branch allowance: Neon
+ * answers 422 BRANCHES_LIMIT_EXCEEDED ("branches limit exceeded"). A 429 is a
+ * rate limit (transient), not the allowance.
+ */
+export function isBranchLimitError(error: unknown): error is VibeError {
+  if (!(error instanceof VibeError) || error.status === 429) return false;
+  return /limit|quota/i.test(`${error.reason ?? ''} ${error.message}`);
 }
 
 /** Human label for a region id. */

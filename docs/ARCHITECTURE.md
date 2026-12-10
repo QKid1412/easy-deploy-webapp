@@ -98,7 +98,8 @@ URLs provisioning produced.
                  with {{web.url}} / {{backend.url}} filled in); the website's
                  is validated first, then the backend's is pushed (creating
                  the Render service), then the website's
-10. Migrations   analysed first; destructive statements stop and ask
+10. Migrations   analysed first; destructive statements stop and ask; a Neon
+                 backup branch right before applying pending files
 11. Deploy       backend first, waiting until it is live; then the website
 12. Verify       health check paths, then print the URL
 ```

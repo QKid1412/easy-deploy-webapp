@@ -89,6 +89,8 @@ and every configured provider, and prints a fix for each problem. Add
 | `Neon preview branch "<name>" is not set up yet` (from `env`) | The preview branch is created by a deploy: `vibe-deploy deploy`, or `previewBranch: false`. |
 | `The preview database is not available` | A preview deploy found no preview-branch URL to migrate, and stopped rather than migrate production. Deploy again, or set `previewBranch: false`. |
 | `This migration contains destructive statements:` | Working as designed. Type `DELETE PRODUCTION DATA` (`DELETE PREVIEW DATA` on a preview deploy) to proceed, pass `--force` non-interactively, or change the schema (e.g. rename in two deploys: add and backfill, then drop). Declining ends with `Deployment stopped before the database was modified`. |
+| `Database backup failed - nothing was migrated` | The Neon backup branch taken before migrating could not be created, so no migration ran. Retry; at the plan's branch limit, delete unused branches (Neon console → project → Branches); or set `migrations.backup: false`. |
+| `Could not delete the older backup branch "<name>"` (warning) | Retention could not delete an old backup (e.g. it now has a child branch). It stays recorded and is retried after the next backup; delete it in the Neon console if unneeded. |
 | `drizzle-kit generate failed` | A schema error: `npx drizzle-kit generate --config drizzle.config.ts`. |
 | `Database migration failed` | The output names the failing statement. The database may be partly migrated; fix and redeploy. |
 | `Migrations are disabled in vibe.config.ts.` / `No drizzle.config.ts found …` / `drizzle-kit is not a dependency …` | Migrations skipped. For the last: `npm install -D drizzle-kit`. |

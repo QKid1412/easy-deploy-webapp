@@ -170,6 +170,26 @@ your live database - removing a column deletes everything stored in it.
   columns or tables are removed"*.
 - Meant to (e.g. removing test data)? Type the phrase exactly.
 
+## "A database update broke my data - how do I get it back?"
+
+Before every database update, Vibe Deploy saves a copy in Neon: a branch
+named like `vibe-backup-20261210-071530` (the date and time in UTC). The deploy
+printed its name, starting with *Backup saved*; it is also in
+`.vibe-deploy/last-deploy.log`. By default the newest two copies are kept.
+
+1. **Live site, within a few hours** (your Neon plan's history window, 6
+   hours on the Free plan): in the [Neon console](https://console.neon.tech),
+   open your project, choose the `main` branch, then **Backup & Restore** →
+   **Restore from history**. Pick the time in the backup's name (converted
+   from UTC to your time), click **Next**, then **Restore**. Neon keeps the
+   data you replaced as a branch ending in `_old_…`.
+2. **Older than that, or the preview database:** run the
+   `npx neonctl branches restore …` command the deploy printed after
+   *To undo them*. It signs you in to Neon in your browser, then copies the
+   backup back, keeping the replaced data as a branch ending in `-replaced-…`.
+3. **Before you deploy again**, ask your AI assistant to fix or remove the
+   database change that broke things - otherwise the same update runs again.
+
 ## "I want to see what's really going on"
 
 `vibe-deploy mode advanced` shows resource ids, setting names, what detection

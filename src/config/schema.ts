@@ -322,6 +322,14 @@ export const vibeConfigSchema = z.object({
        * the default.
        */
       allowDestructive: z.literal(false).default(false),
+      /**
+       * Neon only: copy the database to a backup branch
+       * ("vibe-backup-<UTC time>", no compute) right before pending
+       * migrations are applied. If the copy fails, nothing is migrated.
+       */
+      backup: z.boolean().default(true),
+      /** Backups kept per database (production, preview); older ones vibe-deploy made are deleted. */
+      keepBackups: z.number().int().min(1).max(10).default(2),
     })
     .optional(),
 
@@ -451,6 +459,16 @@ export function neonPreviewBranch(config: VibeConfig): string | null {
  */
 export function migratesPreviewBranch(config: VibeConfig, target: 'production' | 'preview'): boolean {
   return target === 'preview' && neonPreviewBranch(config) !== null && (config.database?.neon.app ?? 'web') !== 'backend';
+}
+
+/**
+ * How many Neon backup branches to keep per database when migrations are
+ * backed up first (migrations.backup), or null when they are not: backups are
+ * off, migrations do not run, or the database is not Neon.
+ */
+export function migrationBackups(config: VibeConfig): { keep: number } | null {
+  if (!runsMigrations(config) || config.services.database !== 'neon' || config.migrations?.backup === false) return null;
+  return { keep: config.migrations?.keepBackups ?? 2 };
 }
 
 export function validateConsistency(config: VibeConfig): ConfigValidationIssue[] {
