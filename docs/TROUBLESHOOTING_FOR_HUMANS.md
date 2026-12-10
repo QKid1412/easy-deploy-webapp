@@ -88,9 +88,33 @@ Fix it (or ask your AI assistant to), then deploy again.
    free test sender (`onboarding@resend.dev`) only delivers to the email you
    signed up with. To email anyone, add your own domain at
    [resend.com/domains](https://resend.com/domains) and deploy again.
+   Set `email.resend.domain` in `vibe.config.ts` and Vibe Deploy adds it to
+   Resend for you and prints the DNS records to add.
 2. **Check spam.** New senders often land there until the domain is verified.
 3. **Nothing at all?** Run `vibe-deploy credentials` → **Test all
    connections**. If Resend fails, reconnect it.
+
+---
+
+## "Google can't find my site"
+
+1. Run `vibe-deploy seo-check`. The most common cause is a `robots.txt` that
+   says `Disallow: /` - the check flags it.
+2. No sitemap? `vibe-deploy seo-check --fix` creates one.
+3. New sites take days to weeks to appear. Adding the site in
+   [Google Search Console](https://search.google.com/search-console) and
+   submitting the sitemap speeds it up.
+
+---
+
+## "My analytics shows no visitors"
+
+1. Run `vibe-deploy analytics-check --verify`. It looks at your live page for
+   the ids you configured.
+2. **Vercel Analytics:** it must be on for the project *and* the app must load
+   `@vercel/analytics`. `vibe-deploy marketing-check --fix` adds it.
+3. **PostHog / GA4 / Clarity:** Vibe Deploy gives your app the id, but your
+   code must load the provider's script. Ad blockers also hide some visits.
 
 ---
 

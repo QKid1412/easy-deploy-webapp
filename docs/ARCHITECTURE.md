@@ -31,7 +31,11 @@ src/
   providers/        one directory per integration
     github/  vercel/  neon/  stripe/  cloudflare-r2/  resend/
   migrations/       Drizzle runner + destructive-statement analysis
+  marketing/        readiness checks per area, safe fixes, env integration
+  guided/           menu, wizards, marketing-check report and fix flow
   runtime/storage/  StorageProvider abstraction for application code
+  runtime/analytics vibe-deploy/analytics: typed trackEvent, attribution
+  runtime/seo/      vibe-deploy/seo: Schema.org JSON-LD builders
   utils/            errors, masking, exec, fs, http, git, naming
 tests/              vitest suites, no network, no real credentials
 examples/demo-saas/ reference application
@@ -163,7 +167,10 @@ Providers contribute `EnvVarSpec`s:
   sensitive: boolean, source: providerId, description? }
 ```
 
-`EnvManifest` merges them and validates the result. The rule that matters:
+`EnvManifest` merges them and validates the result. Configured analytics ids
+join the same manifest as `source: 'marketing'`, non-sensitive, web app only
+(see [GROWTH_ENGINE.md](GROWTH_ENGINE.md)). Every variable is listed in
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md). The rule that matters:
 
 > A spec with `sensitive: true` and a client-exposed prefix
 > (`NEXT_PUBLIC_`, `VITE_`, `PUBLIC_`, `REACT_APP_`, `GATSBY_`,

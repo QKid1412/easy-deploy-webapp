@@ -205,6 +205,7 @@ and offers to fix it and retry. Retrying never creates anything twice.
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
 | `vibe-deploy secrets` | Keys your app needs that no service provides (an AI key, an auth key) |
 | `vibe-deploy privacy` | Check that nothing private would be pushed |
+| `vibe-deploy marketing-check` | Can people find it, can you measure it, can it email and take payments? |
 | `vibe-deploy help <topic>` | Plain-English answers: `help stripe`, `help "api key"` |
 | `vibe-deploy mode advanced` | Show technical details (keys' names, IDs, raw logs) |
 | `vibe-deploy mode beginner` | Back to plain English (the default) |
@@ -298,6 +299,9 @@ or answer *No* to "Turn on visitor stats?", to leave it off.
 | `vibe-deploy env [list\|pull\|example\|push] [--app web\|backend]` | Inspect or materialise one app's environment variables (values masked) |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Project keys no provider supplies, kept in the OS keychain |
 | `vibe-deploy privacy` | Scan files and git history for anything private (also runs before every push) |
+| `vibe-deploy marketing-check [--fix] [--verify]` | Marketing readiness report; `--fix` offers create-only fixes with a diff |
+| `vibe-deploy seo-check [--fix]` | Search and AI discovery checks only |
+| `vibe-deploy analytics-check [--verify]` | Analytics checks; connect PostHog, GA4 or Clarity |
 | `vibe-deploy credentials show` | Which providers are configured, and where secrets live |
 | `vibe-deploy credentials test` | Validate every stored credential against its API |
 | `vibe-deploy logout` | Remove stored credentials (asks you to type `REMOVE`) |
@@ -403,6 +407,10 @@ export default {
 - [docs/PROVIDERS.md](docs/PROVIDERS.md) - per-provider behaviour, and how to add one
 - [docs/SECURITY.md](docs/SECURITY.md) - credential storage and the threat model
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) - specific error messages and their fixes
+- [docs/MARKETING_READINESS.md](docs/MARKETING_READINESS.md) - the marketing check, its score and fixes
+- [docs/SEO_SETUP.md](docs/SEO_SETUP.md), [docs/ANALYTICS_SETUP.md](docs/ANALYTICS_SETUP.md), [docs/EMAIL_AND_ENGAGEMENT.md](docs/EMAIL_AND_ENGAGEMENT.md), [docs/STRIPE_MONETIZATION.md](docs/STRIPE_MONETIZATION.md) - each growth area
+- [docs/GROWTH_ENGINE.md](docs/GROWTH_ENGINE.md) - how the growth features are built, and their limits
+- [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md) - every variable Vibe Deploy sets or reads
 
 ### Example
 
