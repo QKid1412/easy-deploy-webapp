@@ -118,8 +118,11 @@ export class HttpClient {
     }
 
     let response: Response;
+    let text: string;
     try {
       response = await fetch(url, { method, headers, body, signal: controller.signal });
+      // The timeout covers the body too: a stalled response must not hang.
+      text = await response.text();
     } catch (cause) {
       const aborted = cause instanceof Error && cause.name === 'AbortError';
       throw new VibeError(`${this.provider} request failed`, {
@@ -137,7 +140,6 @@ export class HttpClient {
       clearTimeout(timer);
     }
 
-    const text = await response.text();
     let payload: unknown = null;
     if (text) {
       try {
@@ -241,6 +243,9 @@ export function isTransient(error: unknown): boolean {
     error instanceof Error ? error.message : String(error),
     error instanceof VibeError ? (error.reason ?? '') : '',
   ].join('\n');
+  // A build that ran past its limit is not a network blip: retrying it would
+  // wait the whole limit again.
+  if (/timed out waiting for the (?:vercel build|render deploy)/i.test(text)) return false;
   return /\((?:429|500|502|503|504)\)|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|could not reach/i.test(text);
 }
 

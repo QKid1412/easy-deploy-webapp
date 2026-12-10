@@ -74,6 +74,8 @@ export interface DetectionResult {
   webRoot: string | null;
   /** Which deployed app talks to the database. */
   databaseApp: 'web' | 'backend' | 'both';
+  /** Which deployed app uses each service, from where its package was found. */
+  serviceApps: Record<'payments' | 'storage' | 'email', 'web' | 'backend' | 'both'>;
 }
 
 function allDependencies(packageJson: PackageJson | null): Record<string, string> {
@@ -283,6 +285,8 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     },
   );
 
+  // What the website's own code uses, before backend packages are added.
+  const webUses = { stripe: has('stripe'), s3: has('s3'), resend: has('resend') };
   const python = new Set(backend?.pythonPackages ?? []);
   const pyEvidence = (name: string) => `${backend?.rootDirectory ? `${backend.rootDirectory}/` : ''}${backend?.manifest} (${name})`;
   const pyDatabase = PYTHON_DATABASE_PACKAGES.find((name) => python.has(name));
@@ -297,6 +301,13 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
   const hosting: DetectionResult['hosting'] = rootHasWebsite || webRoot || !backend ? 'vercel' : 'none';
   const databaseApp: DetectionResult['databaseApp'] =
     hosting === 'none' ? 'backend' : pyDatabase && webUsesDatabase ? 'both' : pyDatabase ? 'backend' : 'web';
+  const appFor = (inBackend: boolean, inWeb: boolean): 'web' | 'backend' | 'both' =>
+    hosting === 'none' ? 'backend' : inBackend && inWeb ? 'both' : inBackend ? 'backend' : 'web';
+  const serviceApps: DetectionResult['serviceApps'] = {
+    payments: appFor(python.has('stripe'), webUses.stripe),
+    storage: appFor(python.has('boto3'), webUses.s3),
+    email: appFor(python.has('resend'), webUses.resend),
+  };
 
   const folderName = projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? 'app';
   const suggestedName = slugify(packageJson?.name?.replace(/^@[^/]+\//, '') ?? folderName);
@@ -324,6 +335,7 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     hosting,
     webRoot,
     databaseApp,
+    serviceApps,
   };
 }
 

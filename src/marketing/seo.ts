@@ -15,9 +15,11 @@ export const PRIVATE_ROUTES = ['dashboard', 'admin', 'account', 'settings', 'bil
 
 const CODE = /\.(tsx?|jsx?|mjs|vue|svelte|astro|html?)$/i;
 
+const LAYOUTS = ['app', 'src/app'].flatMap((dir) => ['layout.tsx', 'layout.jsx', 'layout.js', 'layout.ts'].map((file) => `${dir}/${file}`));
+
 export function detectFramework(files: ProjectFiles): WebFramework {
   if (files.hasDependency('next')) {
-    if (files.first(['app/layout.tsx', 'app/layout.jsx', 'app/layout.js', 'app/layout.ts', 'src/app/layout.tsx', 'src/app/layout.jsx', 'src/app/layout.js'])) return 'next-app';
+    if (files.first(LAYOUTS)) return 'next-app';
     return 'next-pages';
   }
   if (files.hasDependency('astro')) return 'astro';
@@ -25,13 +27,20 @@ export function detectFramework(files: ProjectFiles): WebFramework {
   if (files.hasDependency('nuxt')) return 'nuxt';
   if (files.hasDependency('@remix-run/react', '@remix-run/node', '@react-router/dev')) return 'remix';
   if (files.hasDependency('vite')) return 'vite';
+  if (files.hasDependency('react-scripts')) return 'cra';
   if (files.has('index.html') || files.has('public/index.html')) return 'static';
   return 'unknown';
 }
 
-/** Where the App Router lives: "app" or "src/app". */
+/**
+ * Where the App Router lives: the folder holding the root layout (the same
+ * order Next.js and the Analytics wiring use), so a stray `src/app/store.ts`
+ * does not move it.
+ */
 function appDir(files: ProjectFiles): string {
-  return files.paths.some((path) => path.startsWith('src/app/')) ? 'src/app' : 'app';
+  const layout = files.first(LAYOUTS);
+  if (layout) return layout.slice(0, layout.lastIndexOf('/'));
+  return !files.paths.some((path) => path.startsWith('app/')) && files.paths.some((path) => path.startsWith('src/app/')) ? 'src/app' : 'app';
 }
 
 /** Public, static page routes of a Next.js App Router app ("/", "/pricing"). */
@@ -52,16 +61,48 @@ export function nextAppRoutes(files: ProjectFiles): string[] {
   return [...routes].sort();
 }
 
-/** Route folders that look private, for robots disallow rules. */
+/** Folders whose contents are URL routes. In `pages/` folders a file name is a route too. */
+const ROUTE_BASES = ['app/', 'src/app/', 'pages/', 'src/pages/', 'src/routes/'];
+
+/**
+ * Routes that look private, for robots disallow rules ("/dashboard"). Only
+ * route folders count - `src/components/settings` or `src/lib/auth` are not
+ * pages - and route groups like `(auth)` are left out of the URL, as the
+ * frameworks do.
+ */
 export function privateRoutes(files: ProjectFiles): string[] {
   const found = new Set<string>();
   for (const path of files.paths) {
-    for (const segment of path.split('/').slice(0, -1)) {
-      const clean = segment.replace(/^\((.*)\)$/, '$1').toLowerCase();
-      if (PRIVATE_ROUTES.includes(clean) && clean !== 'app') found.add(`/${clean}`);
+    const base = ROUTE_BASES.find((prefix) => path.startsWith(prefix));
+    if (!base) continue;
+    const parts = path.slice(base.length).split('/');
+    const file = parts.pop() as string;
+    if (base.endsWith('pages/')) {
+      const stem = file.replace(/\.[^.]+$/, '');
+      if (!/^(index|_app|_document|_error)$/.test(stem)) parts.push(stem);
+    }
+    const url: string[] = [];
+    for (const segment of parts) {
+      if (/^\(.*\)$/.test(segment)) continue; // (group): not in the URL
+      // Dynamic, @slot and _private folders: the rest is not a fixed address.
+      if (/^[[@_]/.test(segment) || segment.startsWith('+')) break;
+      url.push(segment);
+      if (PRIVATE_ROUTES.includes(segment.toLowerCase())) {
+        found.add(`/${url.join('/')}`);
+        break;
+      }
     }
   }
   return [...found].sort();
+}
+
+/**
+ * Robots rules for a private route that never catch a public page by prefix:
+ * "/account/" (everything below it) and "/account$" (the page itself), so
+ * "/accounting" stays crawlable. Google and Bing support "$".
+ */
+export function disallowRules(routes: string[]): string[] {
+  return routes.flatMap((route) => [`${route}/`, `${route}$`]);
 }
 
 interface Evidence {
@@ -105,14 +146,18 @@ export async function collectSeo(files: ProjectFiles, framework: WebFramework): 
       (await files.find(/name=["']twitter:card["']|twitter\s*:\s*\{[\s\S]*card\s*:|twitterCard\s*:/, CODE)),
     sitemap:
       files.first([
-        'app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'src/app/sitemap.ts', 'src/app/sitemap.js',
+        'app/sitemap.ts', 'app/sitemap.js', 'app/sitemap.xml', 'src/app/sitemap.ts', 'src/app/sitemap.js', 'src/app/sitemap.xml',
+        'app/sitemap.xml/route.ts', 'app/sitemap.xml/route.js', 'src/app/sitemap.xml/route.ts', 'src/app/sitemap.xml/route.js',
         'public/sitemap.xml', 'static/sitemap.xml', 'sitemap.xml', 'src/routes/sitemap.xml/+server.ts', 'src/routes/sitemap.xml/+server.js',
+        'src/pages/sitemap.xml.ts', 'src/pages/sitemap.xml.js',
       ]) ??
       files.hasDependency('next-sitemap', '@astrojs/sitemap', '@nuxtjs/sitemap', 'sitemap', 'vite-plugin-sitemap'),
     robots:
       files.first([
-        'app/robots.ts', 'app/robots.js', 'app/robots.txt', 'src/app/robots.ts', 'src/app/robots.js',
-        'public/robots.txt', 'static/robots.txt', 'robots.txt', 'src/routes/robots.txt/+server.ts',
+        'app/robots.ts', 'app/robots.js', 'app/robots.txt', 'src/app/robots.ts', 'src/app/robots.js', 'src/app/robots.txt',
+        'app/robots.txt/route.ts', 'app/robots.txt/route.js', 'src/app/robots.txt/route.ts', 'src/app/robots.txt/route.js',
+        'public/robots.txt', 'static/robots.txt', 'robots.txt', 'src/routes/robots.txt/+server.ts', 'src/routes/robots.txt/+server.js',
+        'src/pages/robots.txt.ts', 'src/pages/robots.txt.js',
       ]) ?? files.hasDependency('@nuxtjs/robots', 'next-sitemap'),
     structuredData: await files.find(/application\/ld\+json|["']@context["']\s*:\s*["']https?:\/\/schema\.org|vibe-deploy\/seo/, CODE),
     favicon:
@@ -164,7 +209,7 @@ export async function seoChecks(files: ProjectFiles, framework: WebFramework, si
     ...extra,
   });
 
-  const fixable = framework === 'next-app' || framework === 'static' || framework === 'vite' || framework === 'astro';
+  const fixable = framework === 'next-app' || framework === 'static' || framework === 'vite' || framework === 'astro' || framework === 'cra';
   const robotsIssue = await robotsProblem(files, typeof found.robots === 'string' ? found.robots : null);
   const hidden = privateRoutes(files);
 
@@ -206,7 +251,8 @@ export async function seoChecks(files: ProjectFiles, framework: WebFramework, si
 
   if (hidden.length > 0 && typeof found.robots === 'string' && found.robots.endsWith('.txt')) {
     const text = (await files.read(found.robots)) ?? '';
-    const unlisted = hidden.filter((route) => !text.includes(route) && route !== '/api');
+    const listed = (route: string) => new RegExp(`^\\s*disallow\\s*:\\s*${route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(/|\\$|\\s*$)`, 'im').test(text);
+    const unlisted = hidden.filter((route) => !listed(route) && route !== '/api');
     if (unlisted.length > 0) {
       checks.push({
         id: 'seo.private',
@@ -247,9 +293,13 @@ export function seoFilePaths(files: ProjectFiles, framework: WebFramework): { ro
   return { robots: `${publicDir}robots.txt`, sitemap: `${publicDir}sitemap.xml`, llms: `${publicDir}llms.txt` };
 }
 
-const SITE_URL_EXPR = "(process.env.NEXT_PUBLIC_SITE_URL ?? process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000').replace(/\\/$/, '')";
+// Vercel sets VERCEL_PROJECT_PRODUCTION_URL (a bare host) on every build, so the
+// first production deploy already points at the real address.
+const SITE_URL_EXPR = "(process.env.NEXT_PUBLIC_SITE_URL ?? process.env.NEXT_PUBLIC_APP_URL ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : 'http://localhost:3000')).replace(/\\/$/, '')";
 
-export function nextRobotsFile(typescript: boolean, disallow: string[]): string {
+/** `routes` are the private routes; each becomes the two rules of disallowRules(). */
+export function nextRobotsFile(typescript: boolean, routes: string[]): string {
+  const disallow = disallowRules(routes);
   return `${typescript ? "import type { MetadataRoute } from 'next';\n\n" : ''}// Generated by vibe-deploy. Edit freely - it is never overwritten.
 const siteUrl = ${SITE_URL_EXPR};
 
@@ -285,8 +335,8 @@ ${typescript ? '' : "/** @returns {import('next').MetadataRoute.Sitemap} */\n"}e
 `;
 }
 
-export function robotsTxt(disallow: string[], siteUrl: string | undefined): string {
-  const lines = ['# Generated by vibe-deploy. Edit freely - it is never overwritten.', 'User-agent: *', 'Allow: /', ...disallow.map((route) => `Disallow: ${route}`)];
+export function robotsTxt(routes: string[], siteUrl: string | undefined): string {
+  const lines = ['# Generated by vibe-deploy. Edit freely - it is never overwritten.', 'User-agent: *', 'Allow: /', ...disallowRules(routes).map((rule) => `Disallow: ${rule}`)];
   if (siteUrl) lines.push('', `Sitemap: ${siteUrl.replace(/\/$/, '')}/sitemap.xml`);
   return `${lines.join('\n')}\n`;
 }
@@ -307,6 +357,20 @@ export function staticRoutes(files: ProjectFiles): string[] {
       return `/${clean}`.replace(/\/$/, '') || '/';
     })
     .sort();
+}
+
+/** Public Astro pages (src/pages/**\/*.astro, .md, .mdx, .html), as routes. Endpoints and dynamic pages are left out. */
+export function astroRoutes(files: ProjectFiles): string[] {
+  const routes = new Set<string>();
+  for (const path of files.matching(/^src\/pages\/.+\.(astro|mdx?|html)$/)) {
+    const segments = path.slice('src/pages/'.length).replace(/\.(astro|mdx?|html)$/, '').split('/');
+    if (segments[segments.length - 1] === 'index') segments.pop();
+    if (segments.some((segment) => segment.startsWith('[') || segment.startsWith('_'))) continue;
+    if (segments.length === 1 && /^(404|500)$/.test(segments[0])) continue;
+    if (segments.some((segment) => PRIVATE_ROUTES.includes(segment.toLowerCase()))) continue;
+    routes.add(`/${segments.join('/')}`);
+  }
+  return [...routes].sort();
 }
 
 /** A plain-text summary for AI assistants, from what the project says about itself. */

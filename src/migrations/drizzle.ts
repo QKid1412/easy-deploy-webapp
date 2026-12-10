@@ -48,11 +48,25 @@ const SCHEMA_CANDIDATES = [
   'schema.ts',
 ];
 
+/**
+ * Where Drizzle lives: the repository root, or the website's subfolder
+ * (deployment.rootDirectory, e.g. "frontend") when its config is there.
+ */
+export async function drizzleRoot(projectRoot: string, config?: VibeConfig): Promise<string> {
+  const sub = config?.deployment.rootDirectory;
+  if (!sub) return projectRoot;
+  const candidates = [config?.migrations?.configPath, ...CONFIG_CANDIDATES].filter((name): name is string => Boolean(name));
+  for (const candidate of candidates) if (await pathExists(join(projectRoot, candidate))) return projectRoot;
+  for (const candidate of candidates) if (await pathExists(join(projectRoot, sub, candidate))) return join(projectRoot, sub);
+  return projectRoot;
+}
+
 /** Inspects a project for a usable Drizzle setup. */
 export async function detectDrizzle(
-  projectRoot: string,
+  repositoryRoot: string,
   config?: VibeConfig,
 ): Promise<DrizzleSetup> {
+  const projectRoot = await drizzleRoot(repositoryRoot, config);
   let configPath: string | null = null;
 
   const configured = config?.migrations?.configPath;
@@ -189,7 +203,8 @@ async function packageRunner(projectRoot: string): Promise<{ command: string; pr
  * Returns without touching the database when there are no migration files.
  */
 export async function runMigrations(options: MigrationRunOptions): Promise<MigrationRunResult> {
-  const { projectRoot, config, databaseUrl } = options;
+  const { config, databaseUrl } = options;
+  const projectRoot = await drizzleRoot(options.projectRoot, config);
   const settings = config.migrations;
 
   if (settings?.enabled === false) {

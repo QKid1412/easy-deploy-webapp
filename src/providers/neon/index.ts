@@ -234,8 +234,11 @@ class NeonProvider implements Provider {
     const projectName = settings?.projectName ?? neonProjectName(context.config.projectName);
     const region = settings?.region ?? credentials.defaultRegion ?? 'aws-us-east-2';
 
-    // 1. Reuse the project recorded in state, if it still exists.
-    const recordedId = context.state.neon?.projectId ?? settings?.projectId;
+    // 1. Reuse the pinned project (vibe.config.ts wins over state), if it still exists.
+    if (settings?.projectId && context.state.neon?.projectId && settings.projectId !== context.state.neon.projectId) {
+      logger.warn(`database.neon.projectId (${settings.projectId}) differs from the last deploy's project; using ${settings.projectId}.`);
+    }
+    const recordedId = settings?.projectId ?? context.state.neon?.projectId;
     let project = recordedId ? await client.getProject(recordedId) : null;
 
     if (project) {

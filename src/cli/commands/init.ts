@@ -469,6 +469,7 @@ export async function buildConfig(
     draft.payments = {
       stripe: {
         environment,
+        app: current?.payments?.stripe.app ?? serviceApp(detection.serviceApps.payments),
         createProducts,
         products: current?.payments?.stripe.products ?? [],
         webhook: {
@@ -522,6 +523,7 @@ export async function buildConfig(
         publicAccess,
         publicUrl: current?.storage?.r2.publicUrl,
         createIfMissing: true,
+        app: current?.storage?.r2.app ?? serviceApp(detection.serviceApps.storage),
       },
     };
   }
@@ -541,7 +543,10 @@ export async function buildConfig(
       });
     }
 
-    draft.email = { resend: { fromEmail } };
+    // Keep the rest of the block (e.g. the sending domain) when rebuilding.
+    draft.email = {
+      resend: { ...current?.email?.resend, fromEmail, app: current?.email?.resend.app ?? serviceApp(detection.serviceApps.email) },
+    };
   }
 
   // --- Migrations ----------------------------------------------------------
@@ -642,4 +647,9 @@ async function writeConfiguration(
   logger.print('');
 
   return 0;
+}
+
+/** A service's app is written only when it is not the default (the website). */
+function serviceApp(app: 'web' | 'backend' | 'both'): 'backend' | 'both' | undefined {
+  return app === 'web' ? undefined : app;
 }

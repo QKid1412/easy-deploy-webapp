@@ -44,6 +44,10 @@ export interface VercelDomain {
   name: string;
   apexName?: string;
   verified?: boolean;
+  /** Set when the domain only redirects to another one (e.g. example.com -> www.example.com). */
+  redirect?: string | null;
+  /** Set when the domain serves one git branch (a preview), not production. */
+  gitBranch?: string | null;
 }
 
 export interface VercelDeployment {
@@ -311,9 +315,12 @@ export async function vercelClient(): Promise<{
 /**
  * Picks the canonical production domain for a project: the shortest verified
  * custom domain, else the shortest `*.vercel.app` domain (the auto-assigned
- * one), else `<projectName>.vercel.app`.
+ * one), else `<projectName>.vercel.app`. Domains that only redirect, or serve
+ * a preview branch, are never picked: a webhook registered there would get a
+ * redirect, which Stripe does not follow.
  */
-export function pickProductionDomain(domains: VercelDomain[], projectName: string): string | null {
+export function pickProductionDomain(allDomains: VercelDomain[], projectName: string): string | null {
+  const domains = allDomains.filter((domain) => !domain.redirect && !domain.gitBranch);
   const custom = domains.filter((domain) => !domain.name.endsWith('.vercel.app') && domain.verified);
   if (custom.length > 0) {
     return custom.sort((a, b) => a.name.length - b.name.length)[0].name;

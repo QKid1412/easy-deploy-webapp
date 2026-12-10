@@ -52,21 +52,56 @@ export async function hasConfig(directory: string): Promise<boolean> {
  * expression is valid JavaScript.
  */
 export function stripTypeSyntax(source: string): string {
-  return (
-    source
-      // import / export type statements contribute nothing to the value.
-      .replace(/^\s*import\s+type\s[^\n]*$/gm, '')
-      .replace(/^\s*import\s[^\n]*?from\s*['"][^'"]+['"];?\s*$/gm, '')
-      .replace(/^\s*import\s*['"][^'"]+['"];?\s*$/gm, '')
-      .replace(/^\s*export\s+type\s[^\n]*$/gm, '')
-      .replace(/^\s*type\s+\w+\s*=[\s\S]*?;\s*$/gm, '')
+  const withoutDeclarations = source
+    // import / export type statements contribute nothing to the value.
+    .replace(/^\s*import\s+type\s[^\n]*$/gm, '')
+    .replace(/^\s*import\s[^\n]*?from\s*['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*import\s*['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*export\s+type\s[^\n]*$/gm, '')
+    .replace(/^\s*type\s+\w+\s*=[\s\S]*?;\s*$/gm, '');
+  // Annotations are stripped from code only: a value such as
+  // "Billed as Yearly" or "Wow!)" must come through unchanged.
+  return outsideStrings(withoutDeclarations, (code) =>
+    code
       // `satisfies Foo` / `as const` / `as Foo` annotations.
       .replace(/\ssatisfies\s+[A-Za-z_$][\w$.<>[\]|\s]*(?=[,;)\]}\n]|$)/g, '')
       .replace(/\sas\s+const\b/g, '')
       .replace(/\sas\s+[A-Za-z_$][\w$.<>[\]|]*(?=[,;)\]}\n]|$)/g, '')
       // Non-null assertions.
-      .replace(/!\s*(?=[,;)\]}])/g, '')
+      .replace(/!\s*(?=[,;)\]}])/g, ''),
   );
+}
+
+/** Applies `transform` to the parts of `source` outside string literals and comments. */
+function outsideStrings(source: string, transform: (code: string) => string): string {
+  let output = '';
+  let code = '';
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    let end = -1;
+    if (char === '"' || char === "'" || char === '`') {
+      end = index + 1;
+      while (end < source.length && source[end] !== char) end += source[end] === '\\' ? 2 : 1;
+      end = Math.min(end + 1, source.length);
+    } else if (char === '/' && next === '/') {
+      end = source.indexOf('\n', index);
+      if (end === -1) end = source.length;
+    } else if (char === '/' && next === '*') {
+      end = source.indexOf('*/', index + 2);
+      end = end === -1 ? source.length : end + 2;
+    }
+    if (end === -1) {
+      code += char;
+      index += 1;
+      continue;
+    }
+    output += transform(code) + source.slice(index, end);
+    code = '';
+    index = end;
+  }
+  return output + transform(code);
 }
 
 /**

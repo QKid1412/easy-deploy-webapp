@@ -95,11 +95,21 @@ export class NeonClient {
     return response?.organizations ?? [];
   }
 
+  /** Every project, following Neon's cursor pagination (a missed one would be recreated). */
   async listProjects(orgId?: string | null): Promise<NeonProject[]> {
-    const response = await this.http.get<{ projects: NeonProject[] }>('projects', {
-      query: { limit: 100, org_id: orgId ?? undefined },
-    });
-    return response.projects ?? [];
+    const limit = 400;
+    const projects: NeonProject[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const response = await this.http.get<{ projects: NeonProject[]; pagination?: { cursor?: string } }>('projects', {
+        query: { limit, org_id: orgId ?? undefined, cursor },
+      });
+      const batch = response.projects ?? [];
+      projects.push(...batch);
+      cursor = response.pagination?.cursor;
+      if (batch.length < limit || !cursor) break;
+    }
+    return projects;
   }
 
   async getProject(projectId: string): Promise<NeonProject | null> {

@@ -10,6 +10,7 @@
  *     never seen (pasted into a prompt, echoed back by a provider error) are
  *     still redacted.
  */
+import { SECRET_PATTERNS } from '../privacy/patterns.js';
 
 const REDACTED = '********';
 
@@ -32,11 +33,24 @@ export function clearSecretRegistry(): void {
   registry.clear();
 }
 
+/**
+ * Every secret value registered so far (a copy). Used by the privacy gate to
+ * look for credentials with no recognisable shape (an R2 secret, a Vercel
+ * token) pasted into code.
+ */
+export function registeredSecrets(): readonly string[] {
+  return [...registry];
+}
+
 interface PatternRule {
   readonly name: string;
   readonly pattern: RegExp;
   readonly replace: (match: string, ...groups: string[]) => string;
 }
+
+/** Prefixes left visible after masking a shaped key, so the kind stays readable. */
+const READABLE_PREFIX =
+  /^(?:sk-ant-|sk-(?:proj-|svcacct-|admin-)?|(?:sk|rk)_(?:live|test)_|whsec_|xox[abposr]-|rnd_|napi_|re_|hf_|sb_secret_|gh[pousr]_|github_pat_)/;
 
 const PATTERNS: PatternRule[] = [
   // Stripe secret / restricted keys.
@@ -72,7 +86,7 @@ const PATTERNS: PatternRule[] = [
   // Connection strings: keep scheme, user and host, drop the password.
   {
     name: 'connection-string',
-    pattern: /\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss):\/\/)([^\s:@/]+):([^\s@/]*)@/g,
+    pattern: /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?):\/\/)([^\s:@/]+):([^\s@/]*)@/g,
     replace: (_match, scheme, user) => `${scheme}${user}:${REDACTED}@`,
   },
   // KEY=value / "key": "value" where the key name looks sensitive.
@@ -91,6 +105,17 @@ const PATTERNS: PatternRule[] = [
     pattern: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/g,
     replace: (_match, prefix) => `${prefix}${REDACTED}`,
   },
+  // Every credential shape the privacy scanner knows (OpenAI, Anthropic, AWS,
+  // Google, Slack, Render, Neon, Hugging Face...), so the two never disagree.
+  // Private-key headers and database URLs are handled above or carry no
+  // secret on the matched line.
+  ...SECRET_PATTERNS.filter(({ kind }) => kind !== 'private key' && kind !== 'database URL with a password').map(
+    ({ kind, pattern }): PatternRule => ({
+      name: `scanner:${kind}`,
+      pattern: new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`),
+      replace: (match: string) => `${match.match(READABLE_PREFIX)?.[0] ?? ''}${REDACTED}`,
+    }),
+  ),
 ];
 
 /**

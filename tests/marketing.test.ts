@@ -365,7 +365,7 @@ describe('safe fixes', () => {
     const robots = await planFix('seo.robots', context);
     expect(robots?.changes[0]).toMatchObject({ path: 'app/robots.ts', kind: 'create' });
     expect(robots?.changes[0].after).toContain("VERCEL_ENV === 'production'");
-    expect(robots?.changes[0].after).toContain('"/dashboard"');
+    expect(robots?.changes[0].after).toContain('"/dashboard/","/dashboard$"');
 
     const sitemap = await planFix('seo.sitemap', context);
     expect(sitemap?.changes[0].after).toContain('const routes = ["/"]');

@@ -23,7 +23,7 @@ import type { ProviderId } from '../credentials/types.js';
 import { readState } from '../deployment/state.js';
 import type { ProjectAnalysis } from '../detection/requirements.js';
 import { analyzeSqlFiles } from '../migrations/safety.js';
-import { detectDrizzle, pendingMigrations, readMigrationFiles } from '../migrations/drizzle.js';
+import { detectDrizzle, pendingMigrations, drizzleRoot, readMigrationFiles } from '../migrations/drizzle.js';
 import { enabledProviders, getProvider } from '../providers/registry.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { hasCommand, run, runCapture } from '../utils/exec.js';
@@ -295,7 +295,7 @@ async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<
     return checks;
   }
 
-  const files = drizzle.migrationsDir ? await readMigrationFiles(projectRoot, drizzle.migrationsDir) : [];
+  const files = drizzle.migrationsDir ? await readMigrationFiles(await drizzleRoot(projectRoot, config), drizzle.migrationsDir) : [];
   const state = await readState(projectRoot);
   // Same rule as the deploy: only files not applied yet are checked.
   const pending = pendingMigrations(files, state.migrations);

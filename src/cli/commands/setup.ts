@@ -25,6 +25,23 @@ export interface SetupOptions {
   offline?: boolean;
 }
 
+/**
+ * When there is no OS keychain, says where secrets will go instead and how to
+ * protect them better. Shared by `setup --only` and the guided account setup.
+ */
+export async function printFallbackStoreNotice(): Promise<void> {
+  if (!(await isUsingFallbackStore())) return;
+  logger.print('');
+  if (EncryptedFileBackend.usingPassphrase()) {
+    logger.info('Using the encrypted file store with your VIBE_DEPLOY_PASSPHRASE.');
+  } else {
+    logger.warn('No OS keychain was found on this machine.');
+    logger.print('  Secrets will be encrypted with a machine-bound key instead.');
+    logger.print('  For stronger protection set VIBE_DEPLOY_PASSPHRASE before running setup.');
+    logger.print(`  ${colors.dim('See docs/SECURITY.md for the trade-offs.')}`);
+  }
+}
+
 export async function setupCommand(options: SetupOptions = {}): Promise<number> {
   ui.banner('Vibe Deploy Setup', 'Configure your deployment providers');
 
@@ -33,17 +50,7 @@ export async function setupCommand(options: SetupOptions = {}): Promise<number> 
   logger.print(`  ${colors.dim('Credential storage:')} ${backend.label}`);
   logger.print(`  ${colors.dim('Location:')}           ${backend.location}`);
 
-  if (await isUsingFallbackStore()) {
-    logger.print('');
-    if (EncryptedFileBackend.usingPassphrase()) {
-      logger.info('Using the encrypted file store with your VIBE_DEPLOY_PASSPHRASE.');
-    } else {
-      logger.warn('No OS keychain was found on this machine.');
-      logger.print('  Secrets will be encrypted with a machine-bound key instead.');
-      logger.print('  For stronger protection set VIBE_DEPLOY_PASSPHRASE before running setup.');
-      logger.print(`  ${colors.dim('See docs/SECURITY.md for the trade-offs.')}`);
-    }
-  }
+  await printFallbackStoreNotice();
 
   logger.print('');
 

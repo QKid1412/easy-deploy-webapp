@@ -141,7 +141,7 @@ export interface Tracker {
   track<E extends keyof StandardEvents>(event: E, properties?: StandardEvents[E] & EventProperties): void;
   /** For events outside the standard list. */
   trackCustom(event: string, properties?: EventProperties): void;
-  /** Sends `event` only the first time per browser (e.g. "first_action_completed"). */
+  /** Sends `event` only the first time per browser (e.g. "first_action_completed") - retried until a provider receives it. */
   trackOnce<E extends keyof StandardEvents>(event: E, properties?: StandardEvents[E] & EventProperties): void;
 }
 
@@ -149,31 +149,42 @@ export function createTracker(options: TrackerOptions): Tracker {
   const recent = new Map<string, number>();
   const dedupeWindow = options.dedupeMs ?? 1000;
 
-  const send = (event: string, properties: EventProperties = {}) => {
-    if (options.consent && !options.consent()) return;
+  /** True when at least one provider received the event. */
+  const send = (event: string, properties: EventProperties = {}): boolean => {
+    if (options.consent && !options.consent()) return false;
     const props = scrubProperties({ ...(options.attribution === false ? {} : attributionProperties()), ...properties });
     const key = `${event}:${JSON.stringify(props)}`;
     const now = Date.now();
-    if ((recent.get(key) ?? -Infinity) > now - dedupeWindow) return;
-    recent.set(key, now);
+    if ((recent.get(key) ?? -Infinity) > now - dedupeWindow) return false;
+    let delivered = false;
     for (const adapter of options.adapters) {
       if (!adapter.isReady()) continue;
       try {
         adapter.send(event, props);
+        delivered = true;
       } catch {
         // One provider failing must not break the others, or the app.
       }
     }
+    // Only a delivered event counts as recent: one sent before any provider
+    // loaded can be tried again straight away.
+    if (delivered) recent.set(key, now);
+    return delivered;
   };
 
   return {
-    track: (event, properties) => send(event, properties as EventProperties),
-    trackCustom: send,
+    track: (event, properties) => {
+      send(event, properties as EventProperties);
+    },
+    trackCustom: (event, properties) => {
+      send(event, properties);
+    },
     trackOnce: (event, properties) => {
       const storageKey = `vd_once_${event}`;
       if (readStorage(storageKey)) return;
-      send(event, properties as EventProperties);
-      writeStorage(storageKey, '1');
+      // Remembered only once a provider has it: without consent, or before
+      // any provider loaded, a later call tries again.
+      if (send(event, properties as EventProperties)) writeStorage(storageKey, '1');
     },
   };
 }
@@ -228,18 +239,56 @@ export function parseAttribution(url: string, referrer = ''): Attribution {
       // not a URL
     }
   }
-  result.landing_page = parsed.pathname;
+  result.landing_page = redactPath(parsed.pathname);
   return result;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+
+/**
+ * Replaces path segments that look like secrets or ids (invite and reset
+ * tokens, JWTs, UUIDs, long hex) with "[redacted]", so a landing page such as
+ * /invite/9f86d081884c7d659a2feaa0c55ad015 is kept as /invite/[redacted].
+ * Readable slugs ("/blog/my-first-post-2024") stay as they are.
+ */
+export function redactPath(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((segment) => {
+      if (UUID.test(segment)) return '[redacted]';
+      if (segment.length < 16 || SLUG.test(segment)) return segment;
+      return /\d/.test(segment) || segment.length >= 32 ? '[redacted]' : segment;
+    })
+    .join('/');
+}
+
+export interface CaptureOptions {
+  url?: string;
+  referrer?: string;
+  /**
+   * Return false to keep nothing in the browser yet (e.g. before the visitor
+   * consents). The attribution is still returned; call again after consent.
+   */
+  consent?: () => boolean;
 }
 
 /**
  * Records the first visit's campaign data (call once on page load). Later
  * visits keep the first touch. Returns the stored attribution.
+ *
+ *   captureAttribution();                                   // current page
+ *   captureAttribution({ consent: () => hasConsent() });    // only stored with consent
+ *   captureAttribution('https://acme.dev/?utm_source=x', document.referrer);
  */
-export function captureAttribution(url = browser.location?.href, referrer = browser.document?.referrer ?? ''): Attribution {
+export function captureAttribution(urlOrOptions?: string | CaptureOptions, referrerArg?: string): Attribution {
+  const options: CaptureOptions = typeof urlOrOptions === 'object' && urlOrOptions !== null ? urlOrOptions : { url: urlOrOptions, referrer: referrerArg };
+  const url = options.url ?? browser.location?.href;
+  const referrer = options.referrer ?? browser.document?.referrer ?? '';
   const stored = getAttribution();
   if (stored || !url) return stored ?? {};
   const fresh = parseAttribution(url, referrer);
+  if (options.consent && !options.consent()) return fresh;
   writeStorage(ATTRIBUTION_KEY, JSON.stringify(fresh));
   return fresh;
 }

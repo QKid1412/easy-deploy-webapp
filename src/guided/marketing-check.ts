@@ -239,6 +239,22 @@ async function askForId(provider: ConfigurableProvider): Promise<string | null> 
   return value.trim() || null;
 }
 
+export const POSTHOG_HOSTS = { us: 'https://us.i.posthog.com', eu: 'https://eu.i.posthog.com' } as const;
+
+/** PostHog keeps US and EU projects apart: events sent to the wrong one are lost. */
+async function askPosthogHost(): Promise<string> {
+  const region = await ui.select<'us' | 'eu'>({
+    message: 'Which PostHog cloud is your project in? (the address you sign in at)',
+    options: [
+      { value: 'us', label: 'US cloud', hint: 'us.posthog.com' },
+      { value: 'eu', label: 'EU cloud', hint: 'eu.posthog.com' },
+    ],
+    initialValue: 'us',
+    fallback: 'us',
+  });
+  return POSTHOG_HOSTS[region === 'eu' ? 'eu' : 'us'];
+}
+
 export async function analyticsSetupCommand(options: MarketingCheckOptions): Promise<number> {
   const code = await marketingCheckCommand({ ...options, areas: ['analytics'], title: 'ANALYTICS', fix: false });
   if (options.json || !ui.isInteractive()) return code;
@@ -267,7 +283,7 @@ export async function analyticsSetupCommand(options: MarketingCheckOptions): Pro
   for (const id of chosen) {
     const value = await askForId(id);
     if (!value) continue;
-    analytics[id] = id === 'posthog' ? { projectKey: value, host: 'https://us.i.posthog.com' } : id === 'ga4' ? { measurementId: value } : { projectId: value };
+    analytics[id] = id === 'posthog' ? { projectKey: value, host: await askPosthogHost() } : id === 'ga4' ? { measurementId: value } : { projectId: value };
   }
 
   const parsed = parseConfig({ ...config, marketing: { ...config.marketing, analytics } });
@@ -283,7 +299,10 @@ export async function analyticsSetupCommand(options: MarketingCheckOptions): Pro
     const specs = await marketingEnvSpecs(options.cwd, parsed.config);
     if (specs.length > 0) say(colors.dim(`  ${specs.map((spec) => spec.key).join(', ')}`));
   }
-  say(colors.dim('Your app still has to load each one - see docs/ANALYTICS_SETUP.md for the snippets.'));
+  say(colors.dim('Your app still has to load each one. Each provider explains how:'));
+  for (const id of chosen) {
+    if (analytics[id] !== current[id]) say(colors.dim(`  ${ANALYTICS_PROVIDERS[id].name}: ${ANALYTICS_PROVIDERS[id].installUrl}`));
+  }
   blank();
   return 0;
 }

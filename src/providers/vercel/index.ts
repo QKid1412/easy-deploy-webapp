@@ -8,7 +8,11 @@
  *    public asset URLs can be configured in the same run
  *  - pushing the merged environment manifest
  */
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { VibeConfig } from '../../config/schema.js';
+import { ensureGitignore } from '../../config/generate.js';
+import { readText, removePath } from '../../utils/fs.js';
 import { getCredentials, saveCredentials } from '../../credentials/manager.js';
 import type { VercelCredentials } from '../../credentials/types.js';
 import { logger } from '../../core/logger.js';
@@ -284,8 +288,11 @@ class VercelProvider implements Provider {
     const { client } = await vercelClient();
     const name = vercelProjectName(context.config.projectName);
 
-    const identifier = context.state.vercel?.projectId ?? name;
-    let project = await client.getProject(identifier);
+    const recordedId = context.state.vercel?.projectId;
+    let project = await client.getProject(recordedId ?? name);
+    // A recorded id can vanish (switched team, deleted project): look the name
+    // up before creating, or creating would collide with an existing project.
+    if (!project && recordedId) project = await client.getProject(name);
 
     if (project) {
       logger.success(`Project connected: ${project.name}`);
@@ -440,8 +447,9 @@ class VercelProvider implements Provider {
         key: spec.key,
         value: spec.value,
         target: spec.targets as EnvTarget[],
-        // Secrets are encrypted at rest by Vercel and are never readable again
-        // through the API; public values stay plain so they can be inspected.
+        // Secrets are encrypted at rest. Anyone with access to the project can
+        // still reveal them (dashboard, `vercel env pull`), which the CLI build
+        // path needs; public values stay plain so they can be inspected.
         type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
         comment: spec.description,
       }));
@@ -499,12 +507,38 @@ class VercelProvider implements Provider {
     });
 
     const ready = await this.waitForDeployment(client, deployment.id);
-    const url = ready.alias?.[0] ? `https://${ready.alias[0]}` : `https://${ready.url}`;
+    const url =
+      context.target === 'production' && context.deploymentUrl
+        ? context.deploymentUrl
+        : ready.alias?.[0]
+          ? `https://${ready.alias[0]}`
+          : `https://${ready.url}`;
 
     return { url, deploymentId: ready.id, inspectorUrl: ready.inspectorUrl };
   }
 
+  /**
+   * `vercel pull` writes the project's real, decrypted settings into
+   * .vercel/.env.<environment>.local. They are needed only for the build, so
+   * they are git-ignored first and deleted afterwards, whatever happens.
+   */
   private async deployWithCli(
+    context: DeploymentContext,
+    token: string,
+    scope: string | null,
+    projectName: string,
+    projectId: string,
+    orgId: string | null,
+  ): Promise<DeployOutcome> {
+    await ensureGitignore(context.projectRoot).catch(() => []);
+    try {
+      return await this.buildAndDeployWithCli(context, token, scope, projectName, projectId, orgId);
+    } finally {
+      for (const file of await pulledEnvFiles(context.projectRoot)) await removePath(file).catch(() => undefined);
+    }
+  }
+
+  private async buildAndDeployWithCli(
     context: DeploymentContext,
     token: string,
     scope: string | null,
@@ -531,6 +565,9 @@ class VercelProvider implements Provider {
         changesMade: true,
       });
     }
+    // Values set in the Vercel dashboard were never seen by the masker; build
+    // output (shown on failure and kept in the log) must not reveal them.
+    await registerPulledSecrets(cwd);
 
     // 2. Build locally so failures are visible here, not in a web dashboard.
     const build = await run('vercel', ['build', ...(production ? ['--prod'] : []), ...baseArgs], {
@@ -566,7 +603,11 @@ class VercelProvider implements Provider {
       });
     }
 
-    const url = extractDeploymentUrl(deploy.stdout) ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
+    // The CLI prints the one-off deployment URL. Production keeps the resolved
+    // production address: state, env vars and the health check all use it.
+    const unique = extractDeploymentUrl(deploy.stdout);
+    const url =
+      (context.target === 'production' ? context.deploymentUrl : undefined) ?? unique ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
     return { url };
   }
 
@@ -661,3 +702,25 @@ function tail(text: string, lines: number): string {
 }
 
 export const vercelProvider = new VercelProvider();
+
+/** The settings files `vercel pull` writes (real values, decrypted). */
+async function pulledEnvFiles(cwd: string): Promise<string[]> {
+  const directory = join(cwd, '.vercel');
+  const names = await readdir(directory).catch(() => [] as string[]);
+  return names.filter((name) => /^\.env\..+\.local$/.test(name)).map((name) => join(directory, name));
+}
+
+const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_KEY|_KEY$|DATABASE_URL|_DSN$)/;
+const PUBLIC_NAME = /^(NEXT_PUBLIC_|VITE_|PUBLIC_|NUXT_PUBLIC_|REACT_APP_)/;
+
+/** Registers secret-looking pulled values with the masker (public ones stay readable in logs). */
+async function registerPulledSecrets(cwd: string): Promise<void> {
+  for (const file of await pulledEnvFiles(cwd)) {
+    for (const line of ((await readText(file)) ?? '').split(/\r?\n/)) {
+      const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
+      if (!match || PUBLIC_NAME.test(match[1]) || !SECRET_NAME.test(match[1])) continue;
+      const value = match[2].trim().replace(/^"(.*)"$/, '$1');
+      if (value.length >= 8) registerSecret(value);
+    }
+  }
+}

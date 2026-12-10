@@ -16,6 +16,7 @@ import { loadConfig } from '../config/load.js';
 import type { VibeConfig } from '../config/schema.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import { listProjectSecretKeys, setProjectSecret } from '../credentials/project-secrets.js';
+import { isUsingFallbackStore } from '../credentials/store.js';
 import type { ProviderId } from '../credentials/types.js';
 import {
   deploy,
@@ -239,7 +240,9 @@ async function resolveMissingProviders(
 
 /**
  * Asks for each required project secret that is not stored on this computer
- * yet (hidden input). Values go straight to the OS keychain, never to a file.
+ * yet (hidden input). Values go straight to the credential store - the OS
+ * keychain, or the encrypted file in ~/.vibe-deploy on a machine without one -
+ * never to the project.
  */
 async function askForMissingSecrets(config: VibeConfig): Promise<void> {
   const stored = new Set(await listProjectSecretKeys(config.projectName));
@@ -248,7 +251,13 @@ async function askForMissingSecrets(config: VibeConfig): Promise<void> {
 
   blank();
   say(`Your app needs ${missing.length === 1 ? 'one private value' : `${missing.length} private values`} that only you can provide.`);
-  say(colors.dim("  They are saved in this computer's secure store and sent only to your own services."));
+  say(
+    colors.dim(
+      (await isUsingFallbackStore())
+        ? '  They are saved encrypted in your home folder (this computer has no password store) and sent only to your own services.'
+        : "  They are saved in this computer's secure password store and sent only to your own services.",
+    ),
+  );
   for (const secret of missing) {
     blank();
     if (secret.description) say(secret.description);

@@ -48,10 +48,10 @@ function registerRecordSecrets(record: unknown): void {
   }
   if (record && typeof record === 'object') {
     for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
-      // Publishable keys, emails, regions, names and display settings are not
-      // secret; registering them would mask harmless output such as the
-      // account name.
-      if (/^(publishableKey|fromEmail|defaultRegion|method|orgName|accountName|login|username|teamSlug|defaultVisibility|defaultEnvironment|defaultPublicAccess|publicUrlBase)$/.test(key)) {
+      // Publishable keys, emails, regions, names, ids and display settings are
+      // not secret. Registering them would mask harmless output, and the privacy
+      // gate would block a push that contains one (an account id in wrangler.toml).
+      if (/^(publishableKey|fromEmail|defaultRegion|method|orgName|accountName|accountId|teamId|orgId|ownerId|ownerName|login|username|teamSlug|defaultVisibility|defaultEnvironment|defaultPublicAccess|publicUrlBase|webhookEndpointIds)$/.test(key)) {
         continue;
       }
       registerRecordSecrets(value);

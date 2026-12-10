@@ -75,6 +75,8 @@ export interface StripeCredentials {
    * existing endpoint instead of recreating it.
    */
   webhookSecrets?: Record<string, string>;
+  /** The endpoint each secret belongs to, same keys: a secret is only reused for its own endpoint. */
+  webhookEndpointIds?: Record<string, string>;
 }
 
 export interface CloudflareR2Credentials {

@@ -10,6 +10,7 @@
  * every visitor. `validate()` makes that a hard error, not a warning.
  */
 import { mask, previewConnectionString, previewSecret } from '../utils/mask.js';
+import { findSecrets } from '../privacy/scan.js';
 
 export type EnvTarget = 'development' | 'preview' | 'production';
 
@@ -40,7 +41,20 @@ export interface EnvIssue {
 }
 
 /** Prefixes that make a variable readable by browser code. */
-const CLIENT_EXPOSED_PREFIXES = ['NEXT_PUBLIC_', 'PUBLIC_', 'VITE_', 'REACT_APP_', 'GATSBY_', 'EXPO_PUBLIC_'];
+const CLIENT_EXPOSED_PREFIXES = [
+  'NEXT_PUBLIC_',
+  'NUXT_PUBLIC_',
+  'PUBLIC_',
+  'VITE_',
+  'VUE_APP_',
+  'REACT_APP_',
+  'GATSBY_',
+  'EXPO_PUBLIC_',
+  'NG_APP_',
+  'STORYBOOK_',
+  'SANITY_STUDIO_',
+  'REDWOOD_ENV_',
+];
 
 export function isClientExposed(key: string): boolean {
   return CLIENT_EXPOSED_PREFIXES.some((prefix) => key.startsWith(prefix));
@@ -48,10 +62,33 @@ export function isClientExposed(key: string): boolean {
 
 /** Key names that are secrets regardless of who set them. */
 const SECRET_KEY_PATTERN =
-  /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL|CONNECTION_STRING)/i;
+  /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|SERVICE_ROLE|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL|CONNECTION_STRING)/i;
 
 export function looksSecret(key: string): boolean {
   return SECRET_KEY_PATTERN.test(key);
+}
+
+/**
+ * The kind of credential a VALUE looks like, or null. Catches a secret put
+ * under an innocent public name (NEXT_PUBLIC_CONFIG=sk-proj-...): every shape
+ * the privacy scanner knows, plus a Supabase service-role JWT.
+ */
+export function secretValueKind(value: string): string | null {
+  // Google browser keys (Maps, Firebase) are public by design and restricted
+  // by referrer; the commit scanner still reports them in files.
+  const hit = findSecrets(value, []).find((found) => found.kind !== 'Google API key');
+  if (hit) return hit.kind;
+  for (const token of value.match(/\beyJ[\w-]*\.[\w-]+\.[\w-]*/g) ?? []) {
+    try {
+      const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as unknown;
+      if (payload && typeof payload === 'object' && (payload as { role?: unknown }).role === 'service_role') {
+        return 'Supabase service-role key';
+      }
+    } catch {
+      // Not a JWT after all.
+    }
+  }
+  return null;
 }
 
 export class EnvManifest {
@@ -146,6 +183,18 @@ export class EnvManifest {
             fix: 'Move the value to a server-only variable.',
           });
         }
+      }
+
+      // ...and so is a public variable whose VALUE is a credential, whatever
+      // its name says.
+      const valueKind = !spec.sensitive && isClientExposed(spec.key) ? secretValueKind(spec.value) : null;
+      if (valueKind) {
+        issues.push({
+          level: 'error',
+          key: spec.key,
+          message: `Client-exposed variable holds what looks like a ${valueKind}. Its value would be inlined into the browser bundle.`,
+          fix: 'Move the value to a server-only variable (no public prefix), and rotate it if it was ever deployed.',
+        });
       }
 
       if (spec.value === '') {

@@ -7,6 +7,7 @@
  */
 import { join } from 'node:path';
 import { appendMissingLines, writeText } from '../utils/fs.js';
+import { findConfigFile } from './load.js';
 import type { VibeConfig } from './schema.js';
 
 /** Serialises a JSON-compatible value as a TypeScript object literal. */
@@ -87,10 +88,17 @@ export function renderConfigFile(config: VibeConfig): string {
   return `${HEADER}\nexport default ${toTypeScriptLiteral(body, 0)};\n`;
 }
 
-/** Writes `vibe.config.ts` into the project root. */
+/**
+ * Writes the project config back to the file it was loaded from, in that
+ * file's format (a new `vibe.config.ts` would silently take precedence over an
+ * existing `.json`/`.js` one). Creates `vibe.config.ts` when there is none.
+ */
 export async function writeConfigFile(projectRoot: string, config: VibeConfig): Promise<string> {
-  const filePath = join(projectRoot, 'vibe.config.ts');
-  await writeText(filePath, renderConfigFile(config));
+  const filePath = (await findConfigFile(projectRoot)) ?? join(projectRoot, 'vibe.config.ts');
+  const contents = filePath.endsWith('.json')
+    ? `${JSON.stringify(compact(config as unknown as Record<string, unknown>), null, 2)}\n`
+    : renderConfigFile(config);
+  await writeText(filePath, contents);
   return filePath;
 }
 

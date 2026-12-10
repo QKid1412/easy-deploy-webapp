@@ -106,7 +106,36 @@ export function renderNeeds(analysis: ProjectAnalysis): void {
   say(`Run ${colors.cyan('vibe-deploy')} and choose ${colors.bold('🚀 Deploy this app')}.`);
 }
 
+/** The analysis for `explain --json`: what was found, never any values. */
+export function analysisJson(analysis: ProjectAnalysis) {
+  return {
+    projectRoot: analysis.projectRoot,
+    hasApp: analysis.hasApp,
+    framework: analysis.frameworkLabel,
+    language: analysis.language,
+    hosting: analysis.detection.hosting,
+    backend: analysis.detection.backend ? analysis.detection.backend.label : null,
+    detected: analysis.detected,
+    needs: Object.fromEntries(
+      Object.values(analysis.needs).map((need) => [need.id, { detected: need.detected, evidence: need.evidence }]),
+    ),
+    recommended: analysis.recommended,
+    optional: analysis.optional,
+    notDetected: analysis.notDetected,
+    sellsProducts: analysis.sellsProducts,
+    unmanagedEnvVars: analysis.unmanagedEnvVars,
+    apiRoutes: analysis.apiRoutes,
+    services: analysis.services,
+  };
+}
+
 export async function explainCommand(cwd: string): Promise<number> {
+  if (logger.isJsonMode()) {
+    const analysis = await analyzeProject(cwd);
+    logger.json(analysisJson(analysis));
+    return analysis.hasApp ? 0 : 1;
+  }
+
   logger.print('');
   say('🔎 Looking at your project...');
 

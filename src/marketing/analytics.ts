@@ -22,6 +22,8 @@ export interface ProviderInfo {
   what: string;
   /** Official page where the id is created or shown. */
   setupUrl: string;
+  /** The provider's own instructions for loading it in an app. */
+  installUrl: string;
   /** Where to find the value, click by click. */
   steps: string[];
   /** The value the user pastes, e.g. "Measurement ID". */
@@ -39,6 +41,7 @@ export const ANALYTICS_PROVIDERS: Record<ConfigurableProvider, ProviderInfo> = {
     name: 'PostHog',
     what: 'product analytics: which features people use, funnels, session replays',
     setupUrl: 'https://app.posthog.com/project/settings',
+    installUrl: 'https://posthog.com/docs/libraries/js',
     steps: [
       'Sign up or sign in at posthog.com (US or EU cloud).',
       'Open Project settings.',
@@ -55,6 +58,7 @@ export const ANALYTICS_PROVIDERS: Record<ConfigurableProvider, ProviderInfo> = {
     name: 'Google Analytics 4',
     what: 'traffic and acquisition: where visitors come from',
     setupUrl: 'https://analytics.google.com/analytics/web/#/a/admin',
+    installUrl: 'https://developers.google.com/tag-platform/gtagjs/install',
     steps: [
       'Sign in at analytics.google.com and create a property (Admin -> Create).',
       'Add a Web data stream for your site address.',
@@ -63,7 +67,9 @@ export const ANALYTICS_PROVIDERS: Record<ConfigurableProvider, ProviderInfo> = {
     valueName: 'Measurement ID',
     example: 'G-ABC123XYZ9',
     pattern: /^G-[A-Z0-9]{4,}$/,
-    packages: ['@next/third-parties', 'react-ga4', 'vue-gtag', 'nuxt-gtag'],
+    // Not @next/third-parties: it also embeds YouTube, Maps and GTM. Its GA4
+    // component is caught by the <GoogleAnalytics marker instead.
+    packages: ['react-ga4', 'vue-gtag', 'nuxt-gtag'],
     marker: /googletagmanager\.com\/gtag|gtag\(\s*['"]config|<GoogleAnalytics|ReactGA\.initialize|GA_MEASUREMENT_ID|GA4_ID|GOOGLE_ANALYTICS/,
   },
   clarity: {
@@ -71,6 +77,7 @@ export const ANALYTICS_PROVIDERS: Record<ConfigurableProvider, ProviderInfo> = {
     name: 'Microsoft Clarity',
     what: 'heatmaps and session recordings: how people move through pages',
     setupUrl: 'https://clarity.microsoft.com/projects',
+    installUrl: 'https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-setup',
     steps: [
       'Sign in at clarity.microsoft.com and create a project for your site.',
       'Open Settings -> Setup.',
@@ -91,7 +98,10 @@ export function publicPrefix(framework: WebFramework): string {
     case 'next-pages':
       return 'NEXT_PUBLIC_';
     case 'vite':
+    case 'remix': // Remix (Vite) and React Router 7 expose VITE_ variables to the browser
       return 'VITE_';
+    case 'cra':
+      return 'REACT_APP_';
     case 'astro':
     case 'sveltekit':
       return 'PUBLIC_';
@@ -185,10 +195,14 @@ export async function detectAnalytics(files: ProjectFiles): Promise<AnalyticsDet
   };
 }
 
-/** The Analytics checks. `vercelWired` comes from the Vercel Analytics inspection. */
-export function analyticsChecks(config: VibeConfig | null, detection: AnalyticsDetection, vercelWired: boolean): MarketingCheck[] {
+/**
+ * The Analytics checks. `vercelWired` comes from the Vercel Analytics
+ * inspection; `hasWebsite` from the readiness run (without it, a project with
+ * no config is assumed to be a website).
+ */
+export function analyticsChecks(config: VibeConfig | null, detection: AnalyticsDetection, vercelWired: boolean, hasWebsite?: boolean): MarketingCheck[] {
   const checks: MarketingCheck[] = [];
-  const website = !config || config.deployment.provider === 'vercel';
+  const website = hasWebsite ?? (!config || config.deployment.provider === 'vercel');
 
   if (website) {
     const on = config?.deployment.analytics ?? true;
@@ -220,7 +234,7 @@ export function analyticsChecks(config: VibeConfig | null, detection: AnalyticsD
       advice = `Your code uses ${provider.name}, but no ${provider.valueName} is configured. Run: vibe-deploy analytics-check`;
     } else if (value) {
       status = 'warn';
-      advice = `${provider.name} is configured, but the app does not load it yet. See docs/ANALYTICS_SETUP.md for the snippet.`;
+      advice = `${provider.name} is configured, but the app does not load it yet. Add it with ${provider.name}'s own instructions: ${provider.installUrl}`;
     } else {
       status = 'optional';
       advice = `Optional - ${provider.what}.`;

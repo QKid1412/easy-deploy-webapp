@@ -7,6 +7,7 @@
  * copy/paste is caught before it can be committed.
  */
 import { z } from 'zod';
+import { looksSecret, secretValueKind } from '../environment/manifest.js';
 
 export const DATABASE_PROVIDERS = ['neon', 'none'] as const;
 export const ORM_PROVIDERS = ['drizzle', 'none'] as const;
@@ -21,13 +22,10 @@ export const RENDER_REGIONS = ['oregon', 'ohio', 'virginia', 'frankfurt', 'singa
 
 /** Which deployed app receives a value: the website, the backend service, or both. */
 export const APP_TARGETS = ['web', 'backend', 'both'] as const;
+export type AppTarget = (typeof APP_TARGETS)[number];
 
 /** Environment variable names: upper-case letters, digits and underscores. */
 const ENV_KEY = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Use UPPER_SNAKE_CASE names, e.g. CLERK_SECRET_KEY');
-
-/** Keys that must never appear in a committed config file. */
-const SECRET_KEY_PATTERN =
-  /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL)/i;
 
 /** Values that look like a live credential regardless of their key name. */
 const SECRET_VALUE_PATTERN =
@@ -36,14 +34,15 @@ const SECRET_VALUE_PATTERN =
 const publicEnvSchema = z
   .record(z.string())
   .refine(
-    (record) => Object.keys(record).every((key) => !SECRET_KEY_PATTERN.test(key)),
+    // The same name rule a deploy applies to public variables.
+    (record) => Object.keys(record).every((key) => !looksSecret(key)),
     {
       message:
         'env.public must not contain secret-looking keys (SECRET/TOKEN/PASSWORD/API_KEY/DATABASE_URL). Secrets belong in the credential store, not in vibe.config.ts.',
     },
   )
   .refine(
-    (record) => Object.values(record).every((value) => !SECRET_VALUE_PATTERN.test(value)),
+    (record) => Object.values(record).every((value) => !SECRET_VALUE_PATTERN.test(value) && !secretValueKind(value)),
     {
       message:
         'env.public contains a value that looks like a live credential. Remove it: vibe.config.ts is committed to git.',
@@ -239,6 +238,8 @@ export const vibeConfigSchema = z.object({
       stripe: z
         .object({
           environment: z.enum(['test', 'live']).default('test'),
+          /** Which app gets the Stripe keys. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
           /** Create/reuse the products below during deploy. */
           createProducts: z.boolean().default(false),
           products: z.array(stripeProductSchema).default([]),
@@ -275,6 +276,8 @@ export const vibeConfigSchema = z.object({
           /** Public base URL when the bucket is fronted by a custom domain. */
           publicUrl: z.string().optional(),
           createIfMissing: z.boolean().default(true),
+          /** Which app gets the R2 keys. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
         })
         .default({ publicAccess: 'private', createIfMissing: true }),
     })
@@ -291,6 +294,8 @@ export const vibeConfigSchema = z.object({
            * prints must be added at your domain provider.
            */
           domain: z.string().optional(),
+          /** Which app gets the Resend key. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
         })
         .default({}),
     })
@@ -483,6 +488,19 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     }
     if (Object.keys(config.env?.backend ?? {}).length > 0) {
       issues.push({ path: 'env.backend', message: 'env.backend is set but no backend is configured.' });
+    }
+  }
+
+  for (const [path, target] of [
+    ['payments.stripe.app', config.payments?.stripe.app],
+    ['storage.r2.app', config.storage?.r2.app],
+    ['email.resend.app', config.email?.resend.app],
+  ] as const) {
+    if ((target === 'backend' || target === 'both') && !config.backend) {
+      issues.push({ path, message: `${path} is "${target}" but no backend is configured.` });
+    }
+    if ((target === 'web' || target === 'both') && config.deployment.provider === 'none') {
+      issues.push({ path, message: `${path} is "${target}" but there is no website host.` });
     }
   }
 

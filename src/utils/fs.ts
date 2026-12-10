@@ -3,7 +3,8 @@
  * Everything is async and never throws for "missing file" cases.
  */
 import { constants } from 'node:fs';
-import { access, mkdir, readFile, readdir, writeFile, rm, stat, chmod } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, writeFile, rename, rm, stat, chmod } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 
 export async function pathExists(target: string): Promise<boolean> {
@@ -62,7 +63,17 @@ export async function writeJson(target: string, value: unknown): Promise<void> {
  * already ACL-restricted to the current user.
  */
 export async function writeSecureText(target: string, contents: string): Promise<void> {
-  await writeText(target, contents);
+  // Created owner-only from the start (no window where another user can open
+  // it), then renamed into place: atomic, and never writes through a symlink.
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  const temp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(temp, contents, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
   try {
     await chmod(target, 0o600);
   } catch {

@@ -24,11 +24,20 @@ export interface LogoutOptions {
   force?: boolean;
 }
 
+/**
+ * Project secrets (`vibe-deploy secrets`) live in the same store under one
+ * entry per project and cannot be listed without the project, so logout
+ * leaves them - and says so.
+ */
+const PROJECT_SECRETS_NOTE =
+  "Project secrets set with `vibe-deploy secrets` are kept separately and were not removed. In each project, run: vibe-deploy secrets remove KEY";
+
 export async function logoutCommand(options: LogoutOptions = {}): Promise<number> {
   const configured = await listConfiguredProviders();
 
   if (configured.length === 0) {
-    logger.info('No credentials are stored on this machine.');
+    logger.info('No provider credentials are stored on this machine.');
+    logger.print(`  ${colors.dim(PROJECT_SECRETS_NOTE)}`);
     return 0;
   }
 
@@ -103,8 +112,9 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<number
   logger.print(
     remaining.length > 0
       ? colors.dim(`Still configured: ${remaining.map((id) => getProvider(id).title).join(', ')}`)
-      : colors.dim('No credentials remain on this machine.'),
+      : colors.dim('No provider credentials remain on this machine.'),
   );
+  logger.print(colors.dim(PROJECT_SECRETS_NOTE));
   logger.print('');
 
   return 0;

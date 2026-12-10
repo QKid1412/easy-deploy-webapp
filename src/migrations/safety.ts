@@ -44,23 +44,25 @@ interface Rule {
   message: string;
 }
 
+// Unanchored: a statement can sit inside a DO $$ ... $$ block or after a WITH
+// clause. Comments and literals are blanked before matching, so text never matches.
 const RULES: Rule[] = [
   {
     name: 'drop-table',
     severity: 'destructive',
-    pattern: /^\s*DROP\s+(?:FOREIGN\s+)?TABLE\b/i,
+    pattern: /\bDROP\s+(?:FOREIGN\s+)?TABLE\b/i,
     message: 'Drops a table and every row in it.',
   },
   {
     name: 'drop-schema',
     severity: 'destructive',
-    pattern: /^\s*DROP\s+SCHEMA\b/i,
+    pattern: /\bDROP\s+SCHEMA\b/i,
     message: 'Drops a schema and everything inside it.',
   },
   {
     name: 'drop-database',
     severity: 'destructive',
-    pattern: /^\s*DROP\s+DATABASE\b/i,
+    pattern: /\bDROP\s+DATABASE\b/i,
     message: 'Drops the entire database.',
   },
   {
@@ -72,19 +74,19 @@ const RULES: Rule[] = [
   {
     name: 'truncate',
     severity: 'destructive',
-    pattern: /^\s*TRUNCATE\b/i,
+    pattern: /\bTRUNCATE\b/i,
     message: 'Deletes every row in the table.',
   },
   {
     name: 'delete-without-where',
     severity: 'destructive',
-    pattern: /^\s*DELETE\s+FROM\s+(?!.*\bWHERE\b)/i,
+    pattern: /\bDELETE\s+FROM\s+(?![\s\S]*\bWHERE\b)/i,
     message: 'Deletes every row in the table (no WHERE clause).',
   },
   {
     name: 'drop-type',
     severity: 'destructive',
-    pattern: /^\s*DROP\s+TYPE\b/i,
+    pattern: /\bDROP\s+TYPE\b/i,
     message: 'Drops a type that existing columns may depend on.',
   },
   {

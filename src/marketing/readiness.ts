@@ -120,7 +120,7 @@ export async function runReadiness(projectRoot: string, options: ReadinessOption
     const vercel = hasWebsite
       ? await inspectAnalytics(projectRoot, (config ?? { deployment: { rootDirectory: webRoot } }) as VibeConfig)
       : null;
-    const checks = analyticsChecks(config, analytics, Boolean(vercel?.wired));
+    const checks = analyticsChecks(config, analytics, Boolean(vercel?.wired), hasWebsite);
     if (options.verify && siteUrl && hasWebsite) await verifyLiveSite(checks, config, siteUrl, options.fetchPage ?? defaultFetchPage);
     area('analytics', checks);
   }

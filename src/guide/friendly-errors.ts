@@ -123,6 +123,9 @@ export function classifyError(error: unknown): ErrorKind {
     return 'plan-limit';
   }
   if (status === 429 || /rate limit/.test(text)) return 'rate-limit';
+  // Our own wait for a build or release ran out - not a connection problem,
+  // so it must win over the "timed out" network rule below.
+  if (/timed out waiting for the (vercel build|render deploy)/.test(text)) return 'build';
   if (/timed out|could not reach|enotfound|econnrefused|econnreset|etimedout|network|fetch failed/.test(text)) {
     return 'network';
   }
@@ -131,7 +134,7 @@ export function classifyError(error: unknown): ErrorKind {
   if (/commit identity|user\.name/.test(text)) return 'git-identity';
   if (/git push failed/.test(text)) return 'git-push';
   if (/cli is not installed|was not found on your path/.test(text)) return 'cli-missing';
-  if (/build failed|deployment (error|failed|canceled)|remote build|timed out waiting for the vercel build/.test(text)) {
+  if (/build failed|deployment (error|failed|canceled)|remote build/.test(text)) {
     return 'build';
   }
   if (/destructive migration declined|stopped before the database was modified/.test(text)) {
@@ -248,6 +251,15 @@ export function explainError(error: unknown, providerHint?: ProviderId): Friendl
         actions: compact([RETRY, DETAILS, EXIT]),
       };
     case 'build':
+      if (/timed out waiting/i.test(errorMessage(error))) {
+        return {
+          ...base,
+          headline: `${name === 'the service' ? 'The deploy' : `The ${name} deploy`} is taking longer than expected.`,
+          explanation: 'I stopped waiting, but the build or release may still finish on its own.',
+          advice: `Check its progress in ${name === 'the service' ? 'the dashboard' : `the ${name} dashboard`}, then try again if it failed.`,
+          actions: compact([dashboard, RETRY, DETAILS, EXIT]),
+        };
+      }
       return {
         ...base,
         headline: "Your app didn't build.",

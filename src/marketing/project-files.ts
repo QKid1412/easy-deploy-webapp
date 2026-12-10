@@ -7,7 +7,17 @@
  * cannot stall a check.
  */
 import { join, relative } from 'node:path';
-import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
+import { readdir } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { pathExists, readJson, readText } from '../utils/fs.js';
+
+async function entries(dir: string): Promise<Dirent[]> {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
 
 const SKIP = new Set(['node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '.svelte-kit', '.vercel', '.vibe-deploy', 'coverage', 'venv', 'env', '__pycache__', 'site-packages', '.git']);
 const TEXT = /\.(tsx?|jsx?|mjs|cjs|vue|svelte|astro|html?|py|md|mdx|txt|xml|json|ya?ml|toml)$/i;
@@ -38,13 +48,16 @@ export class ProjectFiles {
     const queue = [root];
     while (queue.length > 0 && paths.length < MAX_FILES) {
       const dir = queue.shift() as string;
-      for (const entry of await listDir(dir)) {
+      for (const dirent of await entries(dir)) {
+        const entry = dirent.name;
         if (SKIP.has(entry) || (entry.startsWith('.') && entry !== '.well-known')) continue;
         const full = join(dir, entry);
-        if (TEXT.test(entry) || /^(robots\.txt|llms\.txt|favicon\.\w+|icon\.\w+|apple-icon\.\w+|opengraph-image\.\w+|twitter-image\.\w+|og[-_]?image\.\w+)$/i.test(entry)) {
-          paths.push(relative(root, full).replace(/\\/g, '/'));
-        } else if (!/\.[a-z0-9]+$/i.test(entry)) {
+        // Route folders can look like files (SvelteKit's `src/routes/sitemap.xml/`),
+        // so folders are told apart by type, not by name.
+        if (dirent.isDirectory() || (dirent.isSymbolicLink() && !/\.[a-z0-9]+$/i.test(entry))) {
           queue.push(full);
+        } else if (TEXT.test(entry) || /^(robots\.txt|llms\.txt|favicon\.\w+|icon\.\w+|apple-icon\.\w+|opengraph-image\.\w+|twitter-image\.\w+|og[-_]?image\.\w+)$/i.test(entry)) {
+          paths.push(relative(root, full).replace(/\\/g, '/'));
         }
       }
     }

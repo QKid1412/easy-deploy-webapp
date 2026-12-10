@@ -33,7 +33,7 @@ import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
-import { runsMigrations, validateConsistency, type VibeConfig } from '../config/schema.js';
+import { runsMigrations, validateConsistency, type AppTarget, type VibeConfig } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type ProjectState } from './state.js';
 import { verifyDeployment } from './verify.js';
@@ -249,6 +249,8 @@ async function runStages(
   ui.banner(`Deploying ${config.projectName}`);
 
   // --- Check: configuration -----------------------------------------------
+  // Recorded from the start, so a failed check never edits the previous attempt.
+  await tracker.begin();
   tracker.start('check');
   const issues = validateConsistency(config);
   if (issues.length > 0) {
@@ -317,7 +319,6 @@ async function runStages(
     });
   }
   logger.success('Credentials validated');
-  await tracker.begin();
   await tracker.done('check');
 
   // --- Provision each provider --------------------------------------------
@@ -608,8 +609,16 @@ export function buildManifest(
   // A variable that names no app goes to the website - or, when there is no
   // website (a backend-only project), to the backend, so it is never dropped.
   const fallback = context.config.deployment.provider === 'none' ? 'backend' : 'web';
+  // A provider block can name the app that uses it (payments.stripe.app...).
+  const configured: Record<string, AppTarget | undefined> = {
+    stripe: context.config.payments?.stripe.app,
+    'cloudflare-r2': context.config.storage?.r2.app,
+    resend: context.config.email?.resend.app,
+  };
   const routed = (spec: EnvVarSpec) => {
-    const target = spec.app ?? fallback;
+    let target = spec.app ?? configured[spec.source] ?? fallback;
+    // A browser value (the Stripe publishable key) still reaches a website.
+    if (target === 'backend' && fallback === 'web' && /^NEXT_PUBLIC_/.test(spec.key)) target = 'both';
     return target === 'both' || target === app;
   };
   manifest.addMany(contributed.filter(routed));

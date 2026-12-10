@@ -323,6 +323,14 @@ class StripeProvider implements Provider {
       return liveApproved;
     };
 
+    // Saved after every create: a later failure must not lose the new id, or a
+    // retry would create a duplicate (product search is eventually consistent).
+    const persist = () =>
+      context.saveState((state) => {
+        state.stripe = state.stripe ?? {};
+        state.stripe[environment] = { ...state.stripe[environment], productIds: { ...productIds }, priceIds: { ...priceIds } };
+      });
+
     for (const product of products) {
       let productId: string | undefined = productIds[product.key];
 
@@ -349,6 +357,8 @@ class StripeProvider implements Provider {
             metadata: { [VIBE_KEY_METADATA]: product.key },
           });
           productId = created.id;
+          productIds[product.key] = productId;
+          await persist();
           logger.success(`Product created: ${product.name}`);
         }
         productIds[product.key] = productId;
@@ -389,6 +399,7 @@ class StripeProvider implements Provider {
           metadata: { [VIBE_KEY_METADATA]: key },
         });
         priceIds[key] = created.id;
+        await persist();
         logger.success(
           `Price created: ${product.name} ${(price.amount / 100).toFixed(2)} ${price.currency.toUpperCase()}${
             price.interval ? `/${price.interval}` : ''
@@ -397,10 +408,7 @@ class StripeProvider implements Provider {
       }
     }
 
-    await context.saveState((state) => {
-      state.stripe = state.stripe ?? {};
-      state.stripe[environment] = { ...state.stripe[environment], productIds, priceIds };
-    });
+    await persist();
   }
 
   /**
@@ -435,26 +443,44 @@ class StripeProvider implements Provider {
     const secretStoreKey = webhookSecretKey(context.config.projectName, environment);
     const storedSecret = credentials.webhookSecrets?.[secretStoreKey];
 
-    const endpoints = await stripe.webhookEndpoints.list({ limit: 100 });
-    const existing = endpoints.data.find((endpoint) => endpoint.url === url);
+    // The stored secret belongs to one endpoint. Older versions did not record
+    // which, so fall back to the endpoint this project last used.
+    const secretEndpointId =
+      credentials.webhookEndpointIds?.[secretStoreKey] ?? context.state.stripe?.[environment]?.webhookEndpointId;
+    const endpoints = await stripe.webhookEndpoints.list({ limit: 100 }).autoPagingToArray({ limit: 10_000 });
+    const owned = secretEndpointId ? endpoints.find((endpoint) => endpoint.id === secretEndpointId) : undefined;
+    const existing = owned ?? endpoints.find((endpoint) => endpoint.url === url);
+    // Reuse only when the secret on this machine is the one for this endpoint:
+    // another machine (or the dashboard) may have recreated it since.
+    const secretMatches = Boolean(storedSecret && existing && (!secretEndpointId || existing.id === secretEndpointId));
 
-    if (existing && storedSecret) {
+    if (existing && secretMatches) {
       logger.success('Stripe webhook already configured');
       logger.step('Reusing existing webhook');
 
-      // Keep the subscribed events in sync without recreating the endpoint.
+      // Keep the address and subscribed events in sync without recreating the
+      // endpoint (recreating would change its signing secret).
       const currentEvents = new Set(existing.enabled_events);
       const wantedEvents = settings.webhook.events;
-      const needsUpdate =
+      const eventsChanged =
         wantedEvents.length > 0 && wantedEvents.some((event) => !currentEvents.has(event as Stripe.WebhookEndpointUpdateParams.EnabledEvent));
+      const urlChanged = existing.url !== url;
 
-      if (needsUpdate) {
+      if (eventsChanged || urlChanged) {
         await stripe.webhookEndpoints.update(existing.id, {
-          enabled_events: wantedEvents as Stripe.WebhookEndpointUpdateParams.EnabledEvent[],
+          ...(urlChanged ? { url } : {}),
+          ...(eventsChanged ? { enabled_events: wantedEvents as Stripe.WebhookEndpointUpdateParams.EnabledEvent[] } : {}),
         });
-        logger.step('Webhook event list updated');
+        if (urlChanged) logger.step(`Webhook moved to ${url}`);
+        if (eventsChanged) logger.step('Webhook event list updated');
       }
 
+      if (!credentials.webhookEndpointIds?.[secretStoreKey]) {
+        await saveCredentials('stripe', {
+          ...credentials,
+          webhookEndpointIds: { ...(credentials.webhookEndpointIds ?? {}), [secretStoreKey]: existing.id },
+        });
+      }
       await context.saveState((state) => {
         state.stripe = state.stripe ?? {};
         state.stripe[environment] = {
@@ -466,10 +492,14 @@ class StripeProvider implements Provider {
       return;
     }
 
-    if (existing && !storedSecret) {
+    if (existing) {
       // Stripe will not reveal an existing endpoint's signing secret, and the
       // application cannot verify webhooks without it.
-      logger.warn('A webhook endpoint exists for this URL, but its signing secret is not on this machine.');
+      logger.warn(
+        storedSecret
+          ? 'The webhook endpoint was recreated elsewhere (another computer or the Stripe dashboard); the signing secret on this machine no longer matches it.'
+          : 'A webhook endpoint exists for this URL, but its signing secret is not on this machine.',
+      );
       const recreate = await ui.confirm({
         message: 'Recreate the endpoint to obtain a new signing secret?',
         advanced: true,
@@ -516,6 +546,7 @@ class StripeProvider implements Provider {
     const updated: StripeCredentials = {
       ...credentials,
       webhookSecrets: { ...(credentials.webhookSecrets ?? {}), [secretStoreKey]: secret },
+      webhookEndpointIds: { ...(credentials.webhookEndpointIds ?? {}), [secretStoreKey]: created.id },
     };
     await saveCredentials('stripe', updated, {
       account: credentials.accountName,

@@ -375,17 +375,31 @@ class GitHubProvider implements Provider {
       repo = target.repo;
 
       // Does it already exist under that name? Adopt rather than fail.
-      const existing = await octokit.rest.repos.get({ owner, repo }).catch(() => null);
+      // Only "not found" means missing; any other error (expired token, rate
+      // limit, outage) must not lead to creating a repository.
+      const existing = await octokit.rest.repos.get({ owner, repo }).catch((error: unknown) => {
+        if ((error as { status?: number }).status === 404) return null;
+        throw error;
+      });
 
       if (existing) {
         logger.success(`Repository already exists: ${owner}/${repo} - reusing it`);
         await gitSetRemote(context.projectRoot, 'origin', existing.data.clone_url);
       } else {
+        if (context.config.github?.createIfMissing === false) {
+          throw new VibeError(`Repository ${owner}/${repo} does not exist`, {
+            provider: 'github',
+            reason: 'github.createIfMissing is false, so it is not created automatically.',
+            fix: [`Create ${owner}/${repo} on GitHub, or set github.createIfMissing to true`],
+            changesMade: false,
+          });
+        }
         const visibility =
           context.config.github?.visibility ?? credentials.defaultVisibility ?? 'private';
 
+        // GitHub logins are case-insensitive.
         const created =
-          owner === identity.login
+          owner.toLowerCase() === identity.login.toLowerCase()
             ? await octokit.rest.repos.createForAuthenticatedUser({
                 name: repo,
                 private: visibility === 'private',
@@ -420,6 +434,28 @@ class GitHubProvider implements Provider {
     const git = await readGitState(context.projectRoot);
     const branch = git.branch ?? defaultBranch;
 
+    // Render and Vercel's Git deployments build the production branch, not
+    // whatever is checked out: pushing another branch would ship stale code.
+    if (context.target === 'production' && git.branch && git.branch !== defaultBranch) {
+      const proceed = await ui.confirm({
+        message: `You are on "${git.branch}", but production is built from "${defaultBranch}". Push "${git.branch}" anyway?`,
+        initialValue: false,
+        fallback: false,
+      });
+      if (!proceed) {
+        throw new VibeError('Not on the production branch', {
+          provider: 'github',
+          reason: `The current branch is "${git.branch}"; production deploys build "${defaultBranch}".`,
+          fix: [
+            `Switch first: git checkout ${defaultBranch} (and merge your changes)`,
+            `Or make "${git.branch}" the production branch: set github.defaultBranch in vibe.config.ts`,
+            'Or deploy a preview: vibe-deploy deploy --preview',
+          ],
+          changesMade: false,
+        });
+      }
+    }
+
     if (git.dirtyFiles.length > 0 || !git.hasCommits) {
       if (!(await hasGitIdentity(context.projectRoot))) {
         throw new VibeError('Git has no commit identity configured', {
@@ -453,7 +489,7 @@ class GitHubProvider implements Provider {
           changesMade: false,
         });
       } else {
-        logger.warn('Deploying the last committed state - uncommitted changes are not included.');
+        logger.warn('Not committing: GitHub gets the last commit only. (The Vercel CLI, when installed, builds the files in this folder as they are.)');
       }
     }
 

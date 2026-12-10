@@ -4,9 +4,8 @@
  */
 import { loadConfig } from '../../config/load.js';
 import { logger, colors } from '../../core/logger.js';
-import { getProjectSecrets } from '../../credentials/project-secrets.js';
 import { readGitState } from '../../utils/git.js';
-import { describeFinding } from '../../privacy/gate.js';
+import { describeFinding, describeSkipped, knownSecretValues } from '../../privacy/gate.js';
 import { personalCommitEmails, scanRepository } from '../../privacy/scan.js';
 
 export interface PrivacyOptions {
@@ -21,7 +20,8 @@ export async function privacyCommand(options: PrivacyOptions): Promise<number> {
     return 1;
   }
   const loaded = await loadConfig(options.cwd).catch(() => null);
-  const known = loaded ? Object.values(await getProjectSecrets(loaded.config.projectName)) : [];
+  // Every stored credential and project secret, as the pre-push gate uses.
+  const known = await knownSecretValues(loaded?.config.projectName);
   const report = await scanRepository(git.root, { knownValues: known, allow: loaded?.config.privacy?.allow ?? [] });
   const emails = await personalCommitEmails(git.root);
 
@@ -38,6 +38,7 @@ export async function privacyCommand(options: PrivacyOptions): Promise<number> {
     logger.failure(`${report.findings.length} problem(s) - nothing has been pushed:`);
     for (const finding of report.findings) logger.print(`  ${colors.yellow('•')} ${describeFinding(finding)}`);
   }
+  if (report.skipped.length > 0) logger.warn(describeSkipped(report));
   if (emails.length > 0) {
     logger.print('');
     logger.print(

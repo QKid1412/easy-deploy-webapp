@@ -76,11 +76,14 @@ export async function run(
       }
     }, options.timeout ?? DEFAULT_TIMEOUT);
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+    // Decode as a stream so a multi-byte character split across chunks survives.
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
     });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
     });
 
     if (options.input && child.stdin) {
