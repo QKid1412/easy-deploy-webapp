@@ -651,7 +651,7 @@ describe('lazy mode', () => {
     expect(journey.output()).toContain('Welcome to Vibe Deploy!');
     const menu = journey.prompts.find((prompt) => prompt.message === 'What do you want to do?');
     expect(menu?.options).toEqual([
-      'deploy', 'accounts', 'check', 'configure', 'status', 'credentials', 'justcode', 'help', 'settings', 'exit',
+      'deploy', 'accounts', 'check', 'marketing', 'configure', 'status', 'credentials', 'justcode', 'help', 'settings', 'exit',
     ]);
   });
 

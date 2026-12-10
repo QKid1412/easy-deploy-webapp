@@ -12,13 +12,17 @@ email as your domain. That is worth being careful with.
 
 | Platform | Backend | Mechanism |
 | --- | --- | --- |
-| macOS | Keychain | `security add-generic-password`, service `vibe-deploy` |
+| macOS | Keychain | `security -i` (`add-generic-password -X`, value on stdin), service `vibe-deploy` |
 | Windows | DPAPI | PowerShell `ConvertFrom-SecureString`, bound to your Windows user |
 | Linux | Secret Service | `secret-tool` (libsecret): GNOME Keyring, KWallet, KeePassXC |
 | Fallback | Encrypted file | AES-256-GCM at `~/.vibe-deploy/credentials.enc` |
 
 Backends are tried in that order; the first available one is used.
 `vibe-deploy credentials` tells you which is active.
+
+No secret is ever passed as a command-line argument, where any process on the
+machine could read it from the process list: the keychain backends receive
+values on stdin, and the Vercel CLI receives its token in `VERCEL_TOKEN`.
 
 Secrets are **never** written to:
 

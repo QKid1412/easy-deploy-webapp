@@ -4,13 +4,14 @@
  * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
  * only: no resource is created and no credential is written.
  */
-import type { VibeConfig } from '../config/schema.js';
+import { runsMigrations, type VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
 import { detectDrizzle } from '../migrations/drizzle.js';
 import { hasCommand } from '../utils/exec.js';
 import { readGitState } from '../utils/git.js';
+import { marketingEnvSpecs, marketingPlanActions } from '../marketing/integrations.js';
 import { ANALYTICS_DOCS, ANALYTICS_PACKAGE, inspectAnalytics } from '../analytics/vercel-analytics.js';
 
 export interface PlanService {
@@ -62,8 +63,9 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     title: 'Generate and validate the environment variable manifest',
     detail: 'Secrets are checked against client-exposed variable names.',
   });
+  actions.push(...marketingPlanActions(await marketingEnvSpecs(context.projectRoot, config)));
 
-  if (config.services.orm === 'drizzle') {
+  if (runsMigrations(config)) {
     const drizzle = await detectDrizzle(context.projectRoot, config);
     if (!drizzle.configPath) {
       warnings.push('Drizzle is enabled but no drizzle.config.ts was found - migrations will be skipped.');
@@ -149,7 +151,7 @@ export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] 
   if (config.services.storage === 'r2') steps.push('Configure R2 bucket');
   if (config.services.email === 'resend') steps.push('Configure Resend');
   steps.push('Configure environment variables');
-  if (config.services.orm === 'drizzle') steps.push('Run database migrations');
+  if (runsMigrations(config)) steps.push('Run database migrations');
   if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);
   if (website) {
     steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');

@@ -38,6 +38,7 @@ import { runCredentialsMenu } from '../guided/credentials-menu.js';
 import { runGuidedDeploy } from '../guided/deploy-flow.js';
 import { runConfigureFlow } from '../guided/configure.js';
 import { explainCommand } from '../guided/explain.js';
+import { analyticsSetupCommand, marketingCheckCommand } from '../guided/marketing-check.js';
 import { helpCommand } from '../guided/help.js';
 import { modeCommand } from '../guided/mode-command.js';
 import { friendlyStatus } from '../guided/status-view.js';
@@ -104,8 +105,12 @@ async function prepare(command: Command): Promise<string> {
   return flags.cwd ?? local.cwd ?? process.cwd();
 }
 
+/**
+ * Prompts resolve to their defaults: --yes, or any non-interactive run
+ * (--json, CI, no TTY), exactly as prepare() decided. Call after prepare().
+ */
 function isYes(command: Command): boolean {
-  return (program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes ?? false) || !process.stdin.isTTY;
+  return (program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes ?? false) || !ui.isInteractive();
 }
 
 function isJson(command: Command): boolean {
@@ -228,6 +233,51 @@ program
     process.exitCode = await explainCommand(cwd);
   });
 
+// ---------------------------------------------------------------------------
+// Marketing readiness (local checks; --verify for the network ones)
+// ---------------------------------------------------------------------------
+
+program
+  .command('marketing-check')
+  .description('How ready is this app to be found, measured, email people and take payments? (changes nothing)')
+  .option('--fix', 'Show safe fixes and apply the ones you accept')
+  .option('--verify', 'Also check your live site and email domain (network)')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await marketingCheckCommand({
+      cwd,
+      fix: Boolean(options.fix),
+      verify: Boolean(options.verify),
+      json: isJson(command),
+      yes: Boolean(program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes),
+    });
+  });
+
+program
+  .command('seo-check')
+  .description('Search and AI discovery checks only (sitemap, robots, metadata...)')
+  .option('--fix', 'Show safe fixes and apply the ones you accept')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await marketingCheckCommand({
+      cwd,
+      areas: ['discovery'],
+      title: 'SEO READINESS',
+      fix: Boolean(options.fix),
+      json: isJson(command),
+      yes: Boolean(program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes),
+    });
+  });
+
+program
+  .command('analytics-check')
+  .description('Analytics checks, and connect PostHog, Google Analytics 4 or Microsoft Clarity')
+  .option('--verify', 'Also check that your live site serves the analytics ids (network)')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await analyticsSetupCommand({ cwd, verify: Boolean(options.verify), json: isJson(command) });
+  });
+
 program
   .command('status')
   .description('Is my app live? Local, remote and production status')
@@ -270,9 +320,15 @@ program
   .description('Inspect or materialise environment variables (advanced)')
   .argument('[action]', 'list | pull | example | push', 'list')
   .option('--target <target>', 'development | preview | production', 'development')
+  .option('--app <app>', 'web | backend (default: the website, or the backend when there is none)')
   .action(async (action: string, options, command: Command) => {
     const cwd = await prepare(command);
 
+    if (options.app !== undefined && options.app !== 'web' && options.app !== 'backend') {
+      logger.failure(`Unknown app "${options.app}". Expected web or backend.`);
+      process.exitCode = 1;
+      return;
+    }
     const allowed: EnvAction[] = ['list', 'pull', 'example', 'push'];
     if (!allowed.includes(action as EnvAction)) {
       logger.failure(`Unknown action "${action}". Expected one of: ${allowed.join(', ')}`);
@@ -284,6 +340,7 @@ program
       cwd,
       action: action as EnvAction,
       target: options.target as EnvTarget,
+      app: options.app,
       json: isJson(command),
       yes: isYes(command),
     });

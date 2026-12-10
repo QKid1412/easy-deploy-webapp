@@ -1,9 +1,11 @@
 /**
  * Resend provider.
  *
- * Email is the simplest integration in the toolkit: nothing is created
- * remotely, there is only a key to validate and two environment variables to
- * publish.
+ * Validates the key and publishes two environment variables. When
+ * `email.resend.domain` is set, each deploy also adds that sending domain to
+ * Resend if it is missing (matched by name, so never twice), asks Resend to
+ * re-check it, and prints the DNS records that still need adding. A key that
+ * may only send mail cannot manage domains: that is a warning, not a failure.
  *
  * The API key is server-only. It is never exposed through a public variable -
  * a Resend key in the browser bundle lets anyone send mail as your domain.
@@ -63,6 +65,67 @@ export async function verifyResendKey(apiKey: string): Promise<ResendCheck> {
 
   const domains = Array.isArray(data) ? data : (data?.data ?? []);
   return { domains };
+}
+
+export interface ResendDomainRecord {
+  type: string;
+  name: string;
+  value: string;
+  status?: string;
+}
+
+function unwrapList<T>(data: unknown): T[] {
+  const value = data as { data?: T[] } | T[] | null;
+  return Array.isArray(value) ? value : (value?.data ?? []);
+}
+
+/** The verification status Resend reports for `domain`, or null if it has none. */
+export async function resendDomainStatus(apiKey: string, domain: string): Promise<string | null> {
+  registerSecret(apiKey);
+  const resend = new Resend(apiKey);
+  const list = await resend.domains.list();
+  if (list.error) return null;
+  const found = unwrapList<{ name: string; status: string }>(list.data).find((entry) => entry.name.toLowerCase() === domain.toLowerCase());
+  return found?.status ?? null;
+}
+
+/**
+ * Adds the domain if Resend does not have it, then triggers a verification
+ * check. Returns its id, status and the DNS records still to add.
+ */
+export async function ensureResendDomain(
+  apiKey: string,
+  domain: string,
+): Promise<{ id: string; status: string; created: boolean; records: ResendDomainRecord[] }> {
+  registerSecret(apiKey);
+  const resend = new Resend(apiKey);
+  const fail = (message: string): never => {
+    throw new VibeError(`Resend could not set up ${domain}`, {
+      provider: 'resend',
+      reason: message,
+      fix: ['Domains need a full-access key: create one at ' + RESEND_API_KEYS_URL, 'Then reconnect Resend: vibe-deploy credentials'],
+    });
+  };
+
+  const list = await resend.domains.list();
+  if (list.error) fail(list.error.message);
+  let id = unwrapList<{ id: string; name: string }>(list.data).find((entry) => entry.name.toLowerCase() === domain.toLowerCase())?.id;
+  let created = false;
+  if (!id) {
+    const made = await resend.domains.create({ name: domain });
+    if (made.error || !made.data) fail(made.error?.message ?? 'no domain returned');
+    id = made.data!.id;
+    created = true;
+  }
+
+  // Ask Resend to look at the DNS again; then read the current state.
+  await resend.domains.verify(id!).catch(() => undefined);
+  const current = await resend.domains.get(id!);
+  if (current.error || !current.data) fail(current.error?.message ?? 'domain not found');
+  const records = (current.data!.records ?? [])
+    .filter((record) => record.status !== 'verified')
+    .map((record) => ({ type: record.type, name: record.name, value: record.value, status: record.status }));
+  return { id: id!, status: current.data!.status, created, records };
 }
 
 class ResendProvider implements Provider {
@@ -204,7 +267,18 @@ class ResendProvider implements Provider {
     const credentials = await getCredentials('resend');
     const from = context.config.email.resend.fromEmail ?? credentials?.fromEmail ?? '(not set)';
 
+    const domain = context.config.email.resend.domain;
     return [
+      ...(domain
+        ? [
+            {
+              provider: 'resend' as const,
+              kind: context.state.resend?.domainId ? ('verify' as const) : ('create' as const),
+              title: context.state.resend?.domainId ? `Check verification of ${domain}` : `Add sending domain ${domain} to Resend (if missing)`,
+              detail: context.state.resend?.domainVerified ? 'Verified.' : 'Prints the DNS records to add until it is verified.',
+            },
+          ]
+        : []),
       {
         provider: 'resend',
         kind: 'update',
@@ -223,7 +297,30 @@ class ResendProvider implements Provider {
       state.resend = { ...state.resend, fromEmail: from };
     });
 
+    const domain = context.config.email?.resend.domain;
+    if (domain) await this.ensureDomain(context, credentials.apiKey, domain);
+
     logger.success('Email configured');
+  }
+
+  /** Never fails the deploy: email still works from an already-verified domain. */
+  private async ensureDomain(context: DeploymentContext, apiKey: string, domain: string): Promise<void> {
+    try {
+      const result = await ensureResendDomain(apiKey, domain);
+      await context.saveState((state) => {
+        state.resend = { ...state.resend, domain, domainId: result.id, domainStatus: result.status, domainVerified: result.status === 'verified' };
+      });
+      if (result.created) logger.success(`Sending domain ${domain} added to Resend`);
+      if (result.status === 'verified') {
+        logger.success(`Sending domain ${domain} is verified`);
+        return;
+      }
+      logger.warn(`Sending domain ${domain} is not verified yet (${result.status}). Add these DNS records at your domain provider:`);
+      for (const record of result.records) logger.warn(`  ${record.type}  ${record.name}  ${record.value}`);
+      logger.warn('DNS changes can take a while; the next deploy checks again.');
+    } catch (error) {
+      logger.warn(`Couldn't set up the sending domain ${domain}: ${error instanceof VibeError ? (error.reason ?? error.message) : String(error)}`);
+    }
   }
 
   async configureEnvironment(context: DeploymentContext): Promise<EnvVarSpec[]> {

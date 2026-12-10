@@ -5,13 +5,15 @@
  * own package manager, so the project's pinned drizzle-kit version is used -
  * never a copy bundled with this CLI.
  *
- * Every .sql file in the migrations folder is analysed before `migrate` runs:
- * a migration that can destroy data stops and asks, and declining leaves the
- * database untouched.
+ * Every .sql file not yet applied is analysed before `migrate` runs: a
+ * migration that can destroy data stops and asks, and declining leaves the
+ * database untouched. Files applied by an earlier deploy (recorded in
+ * .vibe-deploy/state.json) are not asked about again.
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { VibeConfig } from '../config/schema.js';
+import type { MigrationState } from '../deployment/state.js';
 import { logger } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { VibeError } from '../utils/errors.js';
@@ -118,16 +120,38 @@ export async function readMigrationFiles(
  */
 export function hashMigrations(files: Array<{ path: string; sql: string }>): string {
   const hash = createHash('sha256');
-  for (const file of files.sort((a, b) => a.path.localeCompare(b.path))) {
+  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     hash.update(file.path);
     hash.update(file.sql);
   }
   return hash.digest('hex').slice(0, 16);
 }
 
+/** Identifies one migration file's exact contents. */
+export function migrationFingerprint(file: { path: string; sql: string }): string {
+  return `${file.path}:${createHash('sha256').update(file.sql).digest('hex').slice(0, 16)}`;
+}
+
+/**
+ * The files an earlier deploy has not applied yet. A state written before
+ * per-file fingerprints existed only has the hash of the whole set: when that
+ * still matches, everything was applied; otherwise every file counts as new,
+ * which asks once more rather than risk skipping a check.
+ */
+export function pendingMigrations<T extends { path: string; sql: string }>(files: T[], previous: MigrationState | undefined): T[] {
+  if (previous?.appliedFiles) {
+    const applied = new Set(previous.appliedFiles);
+    return files.filter((file) => !applied.has(migrationFingerprint(file)));
+  }
+  if (previous?.lastAppliedHash && previous.lastAppliedHash === hashMigrations(files)) return [];
+  return files;
+}
+
 export interface MigrationRunOptions {
   projectRoot: string;
   config: VibeConfig;
+  /** What earlier deploys applied - decides which files still need checking. */
+  previous?: MigrationState;
   /** Connection string used for the migration. Prefer a direct (unpooled) URL. */
   databaseUrl: string;
   dryRun: boolean;
@@ -138,8 +162,11 @@ export interface MigrationRunOptions {
 
 export interface MigrationRunResult {
   status: 'applied' | 'skipped' | 'no-changes' | 'declined';
+  /** Analysis of the files not applied before this run. */
   analysis?: MigrationAnalysis;
   hash?: string;
+  /** Fingerprints of every migration file, once applied. */
+  appliedFiles?: string[];
   message?: string;
 }
 
@@ -223,7 +250,8 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     return { status: 'no-changes', message: 'No migration files found.' };
   }
 
-  const analysis = analyzeSqlFiles(files);
+  // Already-applied files were checked (and confirmed) when they first ran.
+  const analysis = analyzeSqlFiles(pendingMigrations(files, options.previous));
   const hash = hashMigrations(files);
 
   if (options.dryRun) {
@@ -282,7 +310,7 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     });
   }
 
-  return { status: 'applied', analysis, hash };
+  return { status: 'applied', analysis, hash, appliedFiles: files.map(migrationFingerprint) };
 }
 
 function tail(text: string, lines: number): string {

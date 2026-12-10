@@ -334,6 +334,7 @@ export async function buildConfig(
     services,
     secrets: current?.secrets ?? [],
     env: current?.env,
+    marketing: current?.marketing,
     healthCheckPath: current?.healthCheckPath ?? '/api/health',
   };
 

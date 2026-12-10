@@ -34,6 +34,7 @@ import {
   vercelClient,
   VERCEL_TOKEN_URL,
   type VercelDeployment,
+  type VercelDomain,
 } from './client.js';
 
 export interface DeployOutcome {
@@ -162,9 +163,10 @@ class VercelProvider implements Provider {
         }
       }
 
-      // Confirm the chosen scope can actually list projects.
+      // Confirm the chosen scope can read projects. A missing project is a
+      // 404 (returned as null) and fine; a rejected scope throws.
       const scoped = new VercelClient(token, teamId);
-      await scoped.getProject('__vibe_deploy_probe__').catch(() => null);
+      await scoped.getProject('__vibe_deploy_probe__');
       logger.success(`Team/project access confirmed (${teamSlug ?? 'personal account'})`);
     }
 
@@ -249,6 +251,12 @@ class VercelProvider implements Provider {
             },
           ]
         : []),
+      ...context.config.deployment.domains.map((name) => ({
+        provider: 'vercel' as const,
+        kind: 'update' as const,
+        title: `Add custom domain ${name} (if missing)`,
+        detail: 'Serves once its DNS points at Vercel.',
+      })),
       {
         provider: 'vercel',
         kind: 'update',
@@ -309,6 +317,7 @@ class VercelProvider implements Provider {
     }
 
     const domains = await client.listDomains(project.id).catch(() => []);
+    await this.addCustomDomains(context, client, project.id, domains);
     const domain = pickProductionDomain(domains, project.name);
     const url = domain ? `https://${domain}` : undefined;
 
@@ -328,6 +337,35 @@ class VercelProvider implements Provider {
     });
 
     await this.enableAnalytics(context, client, project.id);
+  }
+
+  /**
+   * Adds the custom domains from `deployment.domains` that the project does
+   * not have yet (never removes one), and says which still need DNS. A new
+   * domain is pushed onto `domains` so the production URL can use it once
+   * Vercel reports it verified.
+   */
+  private async addCustomDomains(
+    context: DeploymentContext,
+    client: Awaited<ReturnType<typeof vercelClient>>['client'],
+    projectId: string,
+    domains: VercelDomain[],
+  ): Promise<void> {
+    const have = new Set(domains.map((domain) => domain.name.toLowerCase()));
+    for (const name of context.config.deployment.domains) {
+      if (have.has(name.toLowerCase())) continue;
+      try {
+        domains.push(await client.addDomain(projectId, name));
+        logger.success(`Custom domain added: ${name}`);
+      } catch (error) {
+        logger.warn(`Couldn't add ${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    for (const domain of domains) {
+      if (!domain.verified && context.config.deployment.domains.some((name) => name.toLowerCase() === domain.name.toLowerCase())) {
+        logger.warn(`${domain.name} is not verified yet - point its DNS at Vercel (the project's Domains page shows the records).`);
+      }
+    }
   }
 
   /**
@@ -431,7 +469,8 @@ class VercelProvider implements Provider {
     }
 
     if (await hasCommand('vercel')) {
-      return this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId);
+      const orgId = await resolveOrgId(client, projectId, context.state.vercel?.teamId ?? credentials.teamId ?? null);
+      return this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId, orgId);
     }
 
     logger.step('Vercel CLI not found - triggering a Git deployment instead');
@@ -471,16 +510,12 @@ class VercelProvider implements Provider {
     scope: string | null,
     projectName: string,
     projectId: string,
+    orgId: string | null,
   ): Promise<DeployOutcome> {
     const cwd = context.projectRoot;
     const production = context.target === 'production';
-    const baseArgs = ['--token', token, ...(scope ? ['--scope', scope] : [])];
-
-    const env = {
-      ...process.env,
-      VERCEL_ORG_ID: context.state.vercel?.teamId ?? process.env.VERCEL_ORG_ID ?? '',
-      VERCEL_PROJECT_ID: projectId,
-    };
+    const baseArgs = scope ? ['--scope', scope] : [];
+    const env = { ...process.env, ...cliEnvironment(token, orgId, projectId) };
 
     // 1. Pull project settings + environment so the local build matches Vercel.
     const pull = await run(
@@ -591,6 +626,34 @@ export function extractDeploymentUrl(output: string): string | null {
   const matches = output.match(/https:\/\/[^\s]+\.vercel\.app/g);
   if (!matches || matches.length === 0) return null;
   return matches[matches.length - 1];
+}
+
+/**
+ * The project's owner, which the CLI expects in VERCEL_ORG_ID: the team id for
+ * a team project, the user id for a personal one (the `orgId` that
+ * `vercel link` writes). Null when it cannot be found.
+ */
+export async function resolveOrgId(
+  client: Pick<VercelClient, 'getProject' | 'getUser'>,
+  projectId: string,
+  teamId: string | null,
+): Promise<string | null> {
+  if (teamId) return teamId;
+  const project = await client.getProject(projectId).catch(() => null);
+  if (project?.accountId) return project.accountId;
+  const user = await client.getUser().catch(() => null);
+  return user?.id ?? null;
+}
+
+/**
+ * Environment for the Vercel CLI. The token goes in VERCEL_TOKEN, never on the
+ * command line where other processes can read it. The org and project ids are
+ * set together or not at all: the CLI rejects one without the other.
+ */
+export function cliEnvironment(token: string, orgId: string | null, projectId: string): Record<string, string> {
+  return orgId
+    ? { VERCEL_TOKEN: token, VERCEL_ORG_ID: orgId, VERCEL_PROJECT_ID: projectId }
+    : { VERCEL_TOKEN: token };
 }
 
 function tail(text: string, lines: number): string {

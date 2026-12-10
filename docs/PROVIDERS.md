@@ -97,6 +97,15 @@ deployment: {
 }
 ```
 
+**Custom domains.** Each deploy adds the domains in `deployment.domains`
+that the project does not have yet (it never removes one) and warns about any
+that are not verified - they serve once their DNS points at Vercel. A
+verified custom domain becomes the production URL.
+
+**Local builds with the Vercel CLI** receive the token in `VERCEL_TOKEN` (never
+`--token`), and `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` together: the org is the
+project's owner - the team, or your user id for a personal account.
+
 ---
 
 ## Render (backend services)
@@ -276,6 +285,10 @@ made.
 recorded id → metadata search → matching active price on the product → create.
 Three chances to find an existing record before creating a new one.
 
+In **live** mode, creating a product or price asks first (once per deploy);
+declining skips creation. Non-interactive runs need `--yes` or `--force`.
+Reusing never asks.
+
 **Webhooks** are matched by URL. If an endpoint already exists and its signing
 secret is in your keychain, it is reused and only the event list is updated:
 
@@ -387,9 +400,16 @@ storage: {
 **Auth:** API key
 **Enabled by:** `services.email: "resend"`
 
-Nothing to provision - a key to validate and two variables to publish.
+A key to validate, two variables to publish, and optionally a sending domain.
 Validation lists your domains and warns when the sender's domain is not
 verified, which is the usual reason email silently fails in production.
+
+**Sending domain.** With `domain` set, each deploy looks it up by name, adds
+it if missing, asks Resend to re-check DNS, and prints the records still
+pending. Its id and status are saved in state (`resend.domain`,
+`domainId`, `domainStatus`, `domainVerified`). A pending domain, or an error
+here, never fails the deploy. See
+[EMAIL_AND_ENGAGEMENT.md](EMAIL_AND_ENGAGEMENT.md).
 
 **Environment variables:**
 
@@ -404,7 +424,7 @@ verified, which is the usual reason email silently fails in production.
 email: {
   resend: {
     fromEmail: "hello@example.com",
-    domain: "example.com"     // informational; never auto-verified
+    domain: "example.com"     // added to Resend if missing; DNS is up to you
   }
 }
 ```

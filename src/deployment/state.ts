@@ -70,6 +70,10 @@ export interface R2State {
 
 export interface ResendState {
   fromEmail?: string;
+  /** The sending domain last checked, its Resend id and status. */
+  domain?: string;
+  domainId?: string;
+  domainStatus?: string;
   domainVerified?: boolean;
 }
 
@@ -87,6 +91,12 @@ export interface MigrationState {
   /** Hash of the last successfully applied migration folder. */
   lastAppliedHash?: string;
   lastAppliedAt?: string;
+  /**
+   * Fingerprints (`path:sha`) of every migration file that has been applied.
+   * Only files missing from this list are checked for destructive changes,
+   * so a confirmed migration is never asked about again.
+   */
+  appliedFiles?: string[];
 }
 
 /**

@@ -406,6 +406,19 @@ the second time, and your data is kept.
 Starting a new app? Same command in the new app's folder. Your accounts are
 already connected, so it goes straight to "Looking at your project...".
 
+## After launch: can people find it?
+
+The success screen shows a marketing readiness score and the top few things
+to do. For the full list, choose **📈 Marketing readiness** from the menu, or:
+
+```bash
+vibe-deploy marketing-check
+```
+
+It checks search engine setup, analytics, email, payments and sharing, and
+changes nothing unless you ask it to fix something. See
+[MARKETING_READINESS.md](MARKETING_READINESS.md).
+
 ## Want to see more detail?
 
 Vibe Deploy starts in **Beginner Mode**, which hides technical details. If

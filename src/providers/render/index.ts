@@ -193,6 +193,15 @@ class RenderProvider implements Provider {
     if (!service) service = await client.findServiceByName(name, credentials.ownerId);
 
     if (!service) {
+      if (recorded) {
+        // The recorded service was deleted on Render: forget it, or the next
+        // step would try to update a service that no longer exists.
+        logger.warn(`The Render service recorded for this project (${recorded}) no longer exists - a new one will be created.`);
+        context.backendUrl = undefined;
+        await context.saveState((state) => {
+          state.render = { ownerId: state.render?.ownerId };
+        });
+      }
       logger.step(`Render service "${name}" will be created with its settings in the next step`);
       return;
     }

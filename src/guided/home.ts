@@ -27,6 +27,7 @@ import { CancelledError } from '../utils/errors.js';
 import { explainError } from '../guide/friendly-errors.js';
 import { blank, done, gotIt, renderFriendlyError, say } from './shared.js';
 import { friendlyStatus } from './status-view.js';
+import { runMarketingMenu } from './marketing-check.js';
 
 export interface HomeOptions {
   cwd: string;
@@ -38,6 +39,7 @@ type MenuChoice =
   | 'deploy'
   | 'accounts'
   | 'check'
+  | 'marketing'
   | 'configure'
   | 'status'
   | 'credentials'
@@ -144,6 +146,7 @@ async function mainMenu(cwd: string): Promise<MenuChoice> {
       { value: 'deploy', label: '🚀 Deploy this app', hint: hints.project },
       { value: 'accounts', label: '🔧 Set up my accounts', hint: hints.accounts },
       { value: 'check', label: '🔍 Check my project', hint: 'what does my app need?' },
+      { value: 'marketing', label: '📈 Marketing readiness', hint: 'found, measured, emailing, paid' },
       { value: 'configure', label: '⚙️  Configure this project' },
       { value: 'status', label: '📊 Show deployment status' },
       { value: 'credentials', label: '🔐 Manage credentials' },
@@ -232,6 +235,9 @@ async function runMenuChoice(choice: Exclude<MenuChoice, 'exit'>, options: HomeO
       break;
     case 'credentials':
       await runCredentialsMenu();
+      break;
+    case 'marketing':
+      await runMarketingMenu(cwd);
       break;
     case 'justcode':
       await justCode(cwd);
