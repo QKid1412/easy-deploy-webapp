@@ -38,6 +38,7 @@ import { runCredentialsMenu } from '../guided/credentials-menu.js';
 import { runGuidedDeploy } from '../guided/deploy-flow.js';
 import { runConfigureFlow } from '../guided/configure.js';
 import { explainCommand } from '../guided/explain.js';
+import { analyticsSetupCommand, marketingCheckCommand } from '../guided/marketing-check.js';
 import { helpCommand } from '../guided/help.js';
 import { modeCommand } from '../guided/mode-command.js';
 import { friendlyStatus } from '../guided/status-view.js';
@@ -230,6 +231,51 @@ program
   .action(async (_options, command: Command) => {
     const cwd = await prepare(command);
     process.exitCode = await explainCommand(cwd);
+  });
+
+// ---------------------------------------------------------------------------
+// Marketing readiness (local checks; --verify for the network ones)
+// ---------------------------------------------------------------------------
+
+program
+  .command('marketing-check')
+  .description('How ready is this app to be found, measured, email people and take payments? (changes nothing)')
+  .option('--fix', 'Show safe fixes and apply the ones you accept')
+  .option('--verify', 'Also check your live site and email domain (network)')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await marketingCheckCommand({
+      cwd,
+      fix: Boolean(options.fix),
+      verify: Boolean(options.verify),
+      json: isJson(command),
+      yes: Boolean(program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes),
+    });
+  });
+
+program
+  .command('seo-check')
+  .description('Search and AI discovery checks only (sitemap, robots, metadata...)')
+  .option('--fix', 'Show safe fixes and apply the ones you accept')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await marketingCheckCommand({
+      cwd,
+      areas: ['discovery'],
+      title: 'SEO READINESS',
+      fix: Boolean(options.fix),
+      json: isJson(command),
+      yes: Boolean(program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes),
+    });
+  });
+
+program
+  .command('analytics-check')
+  .description('Analytics checks, and connect PostHog, Google Analytics 4 or Microsoft Clarity')
+  .option('--verify', 'Also check that your live site serves the analytics ids (network)')
+  .action(async (options, command: Command) => {
+    const cwd = await prepare(command);
+    process.exitCode = await analyticsSetupCommand({ cwd, verify: Boolean(options.verify), json: isJson(command) });
   });
 
 program

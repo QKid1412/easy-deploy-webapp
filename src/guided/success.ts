@@ -23,6 +23,7 @@ import type { ProjectState } from '../deployment/state.js';
 import type { DeployResult } from '../deployment/engine.js';
 import { readText } from '../utils/fs.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
+import { runReadiness } from '../marketing/readiness.js';
 import { blank, caution, done, say } from './shared.js';
 
 function dashboardUrl(id: keyof typeof PROVIDER_GUIDES, config: VibeConfig, state: ProjectState): string {
@@ -64,6 +65,22 @@ function renderResources(state: ProjectState): void {
   for (const [label, value] of present) say(colors.dim(`  ${label.padEnd(18)} ${value}`));
 }
 
+/** "What's left to grow": the readiness score and its top recommendations. Local and best-effort. */
+async function renderGrowthHints(projectRoot: string): Promise<void> {
+  try {
+    const report = await runReadiness(projectRoot);
+    if (report.score === null) return;
+    blank();
+    say(`${colors.bold('Marketing readiness:')} ${report.score}%`);
+    for (const check of report.recommendations.filter((candidate) => candidate.status !== 'optional').slice(0, 3)) {
+      say(colors.dim(`  • ${check.advice}`));
+    }
+    say(colors.dim(`  Details and safe fixes: ${colors.cyan('vibe-deploy marketing-check')}`));
+  } catch {
+    // A readiness hint must never spoil a successful deploy.
+  }
+}
+
 export async function showSuccess(
   projectRoot: string,
   config: VibeConfig,
@@ -96,6 +113,8 @@ export async function showSuccess(
     blank();
     say(colors.dim('Payments are in test mode: try them with the card 4242 4242 4242 4242.'));
   }
+
+  await renderGrowthHints(projectRoot);
 
   if (isAdvanced()) renderResources(state);
 

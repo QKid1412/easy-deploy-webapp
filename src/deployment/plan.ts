@@ -11,6 +11,7 @@ import type { DeploymentContext, PlannedAction } from '../providers/types.js';
 import { detectDrizzle } from '../migrations/drizzle.js';
 import { hasCommand } from '../utils/exec.js';
 import { readGitState } from '../utils/git.js';
+import { marketingEnvSpecs, marketingPlanActions } from '../marketing/integrations.js';
 import { ANALYTICS_DOCS, ANALYTICS_PACKAGE, inspectAnalytics } from '../analytics/vercel-analytics.js';
 
 export interface PlanService {
@@ -62,6 +63,7 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     title: 'Generate and validate the environment variable manifest',
     detail: 'Secrets are checked against client-exposed variable names.',
   });
+  actions.push(...marketingPlanActions(await marketingEnvSpecs(context.projectRoot, config)));
 
   if (runsMigrations(config)) {
     const drizzle = await detectDrizzle(context.projectRoot, config);

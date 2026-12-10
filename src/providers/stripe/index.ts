@@ -309,6 +309,20 @@ class StripeProvider implements Provider {
     const productIds: Record<string, string> = { ...(stateForEnvironment.productIds ?? {}) };
     const priceIds: Record<string, string> = { ...(stateForEnvironment.priceIds ?? {}) };
 
+    // Creating catalogue entries in live mode is real money: ask once, and only
+    // when something would actually be created. Scripts need --yes or --force.
+    let liveApproved: boolean | undefined;
+    const mayCreate = async (what: string): Promise<boolean> => {
+      if (environment !== 'live') return true;
+      liveApproved ??= await ui.confirm({
+        message: 'Create products and prices in Stripe LIVE mode? Customers will pay real money.',
+        initialValue: false,
+        fallback: context.assumeYes || context.force,
+      });
+      if (!liveApproved) logger.warn(`Skipped creating ${what} in Stripe live mode (not confirmed).`);
+      return liveApproved;
+    };
+
     for (const product of products) {
       let productId: string | undefined = productIds[product.key];
 
@@ -328,6 +342,7 @@ class StripeProvider implements Provider {
           productId = found.id;
           logger.step(`Reusing product "${product.name}"`);
         } else {
+          if (!(await mayCreate(`product "${product.name}"`))) continue;
           const created = await stripe.products.create({
             name: product.name,
             description: product.description,
@@ -364,6 +379,7 @@ class StripeProvider implements Provider {
           continue;
         }
 
+        if (!(await mayCreate(`a price for "${product.name}"`))) continue;
         const created = await stripe.prices.create({
           product: productId,
           unit_amount: price.amount,

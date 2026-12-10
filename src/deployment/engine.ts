@@ -32,6 +32,7 @@ import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
+import { marketingEnvSpecs } from '../marketing/integrations.js';
 import { runsMigrations, validateConsistency, type VibeConfig } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type ProjectState } from './state.js';
@@ -348,6 +349,8 @@ async function runStages(
       throw decorate(error, provider.title);
     }
   }
+  // Public ids of the configured analytics providers (marketing.analytics).
+  contributed.push(...(await marketingEnvSpecs(options.projectRoot, config)));
 
   const secrets = await projectSecretSpecs(config);
   const required = config.env?.required ?? [];

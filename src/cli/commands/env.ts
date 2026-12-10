@@ -22,6 +22,7 @@ import { requireConfig } from '../../config/load.js';
 import { ensureGitignore } from '../../config/generate.js';
 import type { VibeConfig } from '../../config/schema.js';
 import { buildManifest as buildAppManifest, projectSecretSpecs } from '../../deployment/engine.js';
+import { marketingEnvSpecs } from '../../marketing/integrations.js';
 import { readState, updateState, type ProjectState } from '../../deployment/state.js';
 import type { EnvManifest, EnvTarget, EnvVarSpec } from '../../environment/manifest.js';
 import { backendHost, enabledProviders, webHost } from '../../providers/registry.js';
@@ -85,6 +86,7 @@ async function buildManifest(
       warnings.push(`${provider.title}: ${errorMessage(error)}`);
     }
   }
+  contributed.push(...(await marketingEnvSpecs(cwd, config)));
 
   // list/example show names only, so an unset secret is a warning there;
   // pull/push need the value and stop.

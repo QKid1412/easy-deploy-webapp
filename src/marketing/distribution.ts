@@ -1,0 +1,177 @@
+/**
+ * Distribution & growth: social previews, sharing, referrals, and the launch
+ * kit - draft posts for Product Hunt, Hacker News and friends, written to a
+ * local file for the user to edit. Nothing is ever submitted or published.
+ */
+import type { ProjectFiles } from './project-files.js';
+import type { MarketingCheck } from './types.js';
+import { readmeIntro } from './seo.js';
+
+const CODE = /\.(tsx?|jsx?|vue|svelte|astro|html?|py)$/;
+export const LAUNCH_KIT_PATH = 'marketing/launch-kit.md';
+
+export interface DistributionDetection {
+  share: string | null;
+  referral: string | null;
+  referralTracking: string | null;
+  launchKit: boolean;
+}
+
+export async function detectDistribution(files: ProjectFiles): Promise<DistributionDetection> {
+  const referral =
+    files.paths.find((path) => /(referral|invite|affiliate)/i.test(path) && CODE.test(path)) ??
+    (await files.find(/referral[-_ ]?code|referred[-_ ]?by|referrer[-_ ]?id|invite[-_ ]?code|[?&]ref=|searchParams\.get\(['"]ref['"]\)/i, CODE));
+  return {
+    share: await files.find(/navigator\.share\(|twitter\.com\/intent\/tweet|x\.com\/intent\/(tweet|post)|linkedin\.com\/sharing|facebook\.com\/sharer|ShareButton|navigator\.clipboard\.writeText\([^)]*(location|url)/i, CODE),
+    referral,
+    referralTracking: referral ? await files.find(/referral[_ ]?(signup|conversion|completed)|trackEvent\(['"]referral|reward/i, CODE) : null,
+    launchKit: files.has(LAUNCH_KIT_PATH),
+  };
+}
+
+export function distributionChecks(detection: DistributionDetection, socialPreview: { ogImage: boolean; twitter: boolean }): MarketingCheck[] {
+  const social = socialPreview.ogImage && socialPreview.twitter;
+  return [
+    {
+      id: 'dist.social',
+      area: 'distribution',
+      label: 'Social previews',
+      status: social ? 'ok' : 'warn',
+      advice: social
+        ? undefined
+        : `Shared links ${socialPreview.ogImage ? 'have an image but no Twitter/X card' : 'show no image'}. See the Open Graph items under Discovery.`,
+      weight: 2,
+    },
+    {
+      id: 'dist.share',
+      area: 'distribution',
+      label: detection.share ? 'Share buttons' : 'Share buttons not detected',
+      status: detection.share ? 'ok' : 'optional',
+      advice: detection.share ? undefined : 'Optional - a share button (navigator.share on phones, a copy-link fallback) makes spreading the word one tap.',
+      technical: detection.share ?? undefined,
+      weight: 0,
+    },
+    {
+      id: 'dist.referral',
+      area: 'distribution',
+      label: detection.referral ? 'Referral code detected' : 'Referral system not detected',
+      status: detection.referral ? (detection.referralTracking ? 'ok' : 'warn') : 'optional',
+      advice: !detection.referral
+        ? 'Optional. A referral program needs app code (codes, attribution, rewards) - Vibe Deploy can only configure the services it uses.'
+        : detection.referralTracking
+          ? undefined
+          : 'Referral codes found, but no conversion tracking or reward step. Track a "referral_signup" event so you can tell whether it works.',
+      technical: detection.referral ?? undefined,
+      weight: detection.referral ? 1 : 0,
+    },
+    {
+      id: 'dist.launchkit',
+      area: 'distribution',
+      label: detection.launchKit ? 'Launch kit drafted' : 'Launch kit',
+      status: detection.launchKit ? 'ok' : 'optional',
+      advice: detection.launchKit ? undefined : `Optional - drafts for Product Hunt, Hacker News, Indie Hackers and BetaList, written to ${LAUNCH_KIT_PATH} for you to edit.`,
+      fix: detection.launchKit ? undefined : 'dist.launchkit',
+      weight: 0,
+    },
+  ];
+}
+
+/** Bullet points under a "Features" heading in the README. */
+export function readmeFeatures(readme: string | null): string[] {
+  if (!readme) return [];
+  const section = readme.split(/\r?\n(?=#{1,3}\s)/).find((block) => /^#{1,3}\s*(features|what it does|highlights)/i.test(block));
+  if (!section) return [];
+  return section
+    .split(/\r?\n/)
+    .map((line) => line.match(/^\s*[-*]\s+(.+)$/)?.[1]?.trim())
+    .filter((line): line is string => Boolean(line))
+    .slice(0, 8);
+}
+
+export interface LaunchFacts {
+  name: string;
+  description?: string;
+  readme: string | null;
+  siteUrl?: string;
+}
+
+/** The launch kit: drafts and checklists, clearly marked for review. */
+export function launchKit(facts: LaunchFacts): string {
+  const intro = readmeIntro(facts.readme);
+  const tagline = (facts.description ?? intro?.split(/(?<=[.!?])\s/)[0] ?? `${facts.name} - TODO: one line on what it does`).replace(/\.$/, '');
+  const features = readmeFeatures(facts.readme);
+  const url = facts.siteUrl ?? 'TODO: your live URL';
+  const list = features.length > 0 ? features.map((feature) => `- ${feature}`).join('\n') : '- TODO: feature 1\n- TODO: feature 2\n- TODO: feature 3';
+  const longText = intro ?? 'TODO: two or three sentences - the problem, who has it, and how this solves it.';
+
+  return `# Launch kit: ${facts.name}
+
+> Drafts generated by vibe-deploy from package.json and README.md. Review and
+> rewrite everything before posting - nothing here has been published or
+> submitted anywhere.
+
+## The basics
+
+- **Name:** ${facts.name}
+- **Tagline (max 60 characters):** ${tagline.slice(0, 60)}
+- **Link:** ${url}
+- **Who it is for:** TODO: the specific people who feel this problem most
+
+**Short description (max 260 characters)**
+
+${longText.slice(0, 260)}
+
+**Long description**
+
+${longText}
+
+**Features**
+
+${list}
+
+## Before launch day
+
+- [ ] The live site loads fast on a phone, and signup works end to end
+- [ ] \`vibe-deploy marketing-check\` has no warnings you care about
+- [ ] Open Graph image looks right when the link is pasted into Slack or X
+- [ ] Analytics shows your own test visit
+- [ ] 3-5 screenshots (1270x760 for Product Hunt): the main screen, the key action, the result
+- [ ] A 30-60 second demo video or GIF showing one complete use
+- [ ] A short FAQ ready for the obvious questions (pricing, privacy, what is next)
+
+## Product Hunt
+
+- **Name:** ${facts.name}
+- **Tagline:** ${tagline.slice(0, 60)}
+- **Description:** ${longText.slice(0, 260)}
+- **First comment (maker):** TODO: why you built it, what is different, and one question for the community
+- Launch at 12:01 am Pacific; reply to every comment.
+
+## Hacker News (Show HN)
+
+- **Title:** Show HN: ${facts.name} - ${tagline.slice(0, 50)}
+- **Text:** Plain and specific: what it does, how it works, what you would like feedback on. No marketing language.
+
+## Indie Hackers
+
+- **Title:** TODO: the story, e.g. "I built ${facts.name} to fix my own ..."
+- **Post:** the problem, how you built it, early numbers, what you learned.
+
+## BetaList
+
+- **Pitch:** ${tagline.slice(0, 60)}
+- **Description:** ${longText.slice(0, 260)}
+
+## Niche directories
+
+- TODO: two or three directories, newsletters or communities where your audience already is
+
+## Launch announcement
+
+> ${facts.name} is live: ${tagline}.
+>
+> ${longText.slice(0, 200)}
+>
+> Try it: ${url}
+`;
+}

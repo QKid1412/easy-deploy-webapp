@@ -20,6 +20,14 @@
     "./storage": {
       "types": "./dist/runtime/storage/index.d.ts",
       "import": "./dist/runtime/storage/index.js"
+    },
+    "./analytics": {
+      "types": "./dist/runtime/analytics/index.d.ts",
+      "import": "./dist/runtime/analytics/index.js"
+    },
+    "./seo": {
+      "types": "./dist/runtime/seo/index.d.ts",
+      "import": "./dist/runtime/seo/index.js"
     }
   },
   "files": [

@@ -285,7 +285,11 @@ export const vibeConfigSchema = z.object({
       resend: z
         .object({
           fromEmail: z.string().optional(),
-          /** Domain to verify in Resend. Informational - never auto-verified. */
+          /**
+           * Sending domain, e.g. "mail.example.com". Each deploy adds it to
+           * Resend if missing and checks verification; the DNS records it
+           * prints must be added at your domain provider.
+           */
           domain: z.string().optional(),
         })
         .default({}),
@@ -334,6 +338,41 @@ export const vibeConfigSchema = z.object({
       allow: z.array(z.string()).default([]),
     })
     .default({ allow: [] }),
+
+  /**
+   * Growth integrations. Every value here is public by design - it ships in
+   * the browser bundle - so this block is safe to commit. Real secrets (e.g.
+   * a GA4 Measurement Protocol API secret) belong in `secrets`.
+   */
+  marketing: z
+    .object({
+      /** Canonical production address, e.g. your custom domain. Defaults to the deployed URL. */
+      siteUrl: z.string().url().optional(),
+      analytics: z
+        .object({
+          posthog: z
+            .object({
+              /** Project API key (Project settings), starts with "phc_". */
+              projectKey: z.string().regex(/^phc_[A-Za-z0-9]{20,}$/, 'A PostHog project API key starts with "phc_"'),
+              host: z.string().url().default('https://us.i.posthog.com'),
+            })
+            .optional(),
+          ga4: z
+            .object({
+              /** Web stream Measurement ID, e.g. "G-ABC123XYZ9". */
+              measurementId: z.string().regex(/^G-[A-Z0-9]{4,}$/, 'A GA4 Measurement ID looks like G-ABC123XYZ9'),
+            })
+            .optional(),
+          clarity: z
+            .object({
+              /** Project ID from the Clarity setup page, e.g. "k2x9abcd1e". */
+              projectId: z.string().regex(/^[a-z0-9]{6,}$/, 'A Clarity project ID is lower-case letters and digits'),
+            })
+            .optional(),
+        })
+        .default({}),
+    })
+    .optional(),
 
   /** Website health check path probed after deployment (the backend uses backend.render.healthCheckPath). */
   healthCheckPath: z.string().default('/api/health'),

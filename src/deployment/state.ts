@@ -70,6 +70,10 @@ export interface R2State {
 
 export interface ResendState {
   fromEmail?: string;
+  /** The sending domain last checked, its Resend id and status. */
+  domain?: string;
+  domainId?: string;
+  domainStatus?: string;
   domainVerified?: boolean;
 }
 
