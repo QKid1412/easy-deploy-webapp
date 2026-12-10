@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
-import type { VibeConfig } from '../config/schema.js';
+import { migratesPreviewBranch, type VibeConfig } from '../config/schema.js';
 import { GITIGNORE_ENTRIES, ensureGitignore } from '../config/generate.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import type { ProviderId } from '../credentials/types.js';
@@ -64,6 +64,8 @@ export interface PreflightReport {
 export interface PreflightOptions {
   /** Call each provider's validate() (network). Default true. */
   live?: boolean;
+  /** The deploy being checked. A preview deploy migrates the Neon preview branch. Default production. */
+  target?: 'production' | 'preview';
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +279,11 @@ async function serviceChecks(config: VibeConfig, live: boolean): Promise<Preflig
   return checks;
 }
 
-async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<PreflightCheck[]> {
+async function databaseChecks(
+  projectRoot: string,
+  config: VibeConfig,
+  target: 'production' | 'preview',
+): Promise<PreflightCheck[]> {
   if (config.services.database !== 'neon') return [];
   const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok' }];
 
@@ -297,8 +303,10 @@ async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<
 
   const files = drizzle.migrationsDir ? await readMigrationFiles(await drizzleRoot(projectRoot, config), drizzle.migrationsDir) : [];
   const state = await readState(projectRoot);
-  // Same rule as the deploy: only files not applied yet are checked.
-  const pending = pendingMigrations(files, state.migrations);
+  // Same rule as the deploy: only files not applied yet (to the database this
+  // deploy migrates) are checked.
+  const previous = migratesPreviewBranch(config, target) ? state.neon?.previewMigrations : state.migrations;
+  const pending = pendingMigrations(files, previous);
   const analysis = analyzeSqlFiles(pending);
   const alreadyApplied = files.length > 0 && pending.length === 0;
 
@@ -458,7 +466,7 @@ export async function runPreflight(
     ...(await projectChecks(projectRoot, config, analysis)),
     ...(await serviceChecks(config, options.live ?? true)),
     ...unmetNeeds(config, analysis),
-    ...(await databaseChecks(projectRoot, config)),
+    ...(await databaseChecks(projectRoot, config, options.target ?? 'production')),
     ...(await securityChecks(projectRoot, analysis)),
     ...(await buildChecks(projectRoot, config, analysis)),
   ];

@@ -234,6 +234,19 @@ default branch is used; any other missing name stops the deploy rather than
 risk pointing production at development data. **Database:** `databaseName`,
 else the branch's first database.
 
+**Preview branch:** `previewBranch` (default `"preview"`) is a second branch
+for the website's preview and development settings, so `deploy --preview`,
+Vercel preview builds and `env pull` never touch production data, and a
+preview deploy migrates this branch, not production. It is created once as a
+child of the production branch: **a copy of production's data at that
+moment**, which then drifts apart (delete it in the Neon console to start a
+fresh copy on the next deploy). Reuse order: the id in state while its name
+matches → a branch with that name → create one, with a read-write compute.
+`false` turns it off: every target gets production, as before. A Render
+backend has one environment and always gets production. Neon plans limit
+branches per project; at the limit the deploy stops with
+`branch limit reached` rather than fall back to production.
+
 Connection strings contain a password, so they are fetched on every deploy,
 registered with the masker, and never written into the project.
 `DATABASE_URL` is pooled (PgBouncer) for serverless functions;
@@ -246,6 +259,7 @@ database: {
     projectName: "my-app",
     region: "aws-us-east-2",
     branch: "main",
+    previewBranch: "preview", // false: production for every target
     databaseName: "neondb",
     pooled: true,
     app: "web",            // "web" | "backend" | "both": who connects
@@ -262,7 +276,10 @@ Region ids: `aws-us-east-1`, `aws-us-east-2`, `aws-us-west-2`,
 
 ## Drizzle ORM
 
-Runs during deploy once the database URL exists (the direct one, if set):
+Runs during deploy once the database URL exists (the direct one, if set), on
+the database of the target being deployed: production, or for
+`deploy --preview` the Neon preview branch (unless `database.neon.app` is
+`"backend"`). Each database's applied files are recorded separately.
 `drizzle-kit generate`, then `drizzle-kit migrate`, through the project's own
 runner (`pnpm exec`, `yarn`, `bunx` or `npx --no-install`, chosen by
 lockfile), so the project's pinned `drizzle-kit` is used. It runs in the

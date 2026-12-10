@@ -64,8 +64,10 @@ export interface VercelDeployment {
 export interface VercelEnvVariable {
   id: string;
   key: string;
-  target: string[];
+  target: string[] | string;
   type: string;
+  /** Set when the variable applies to one preview branch only. */
+  gitBranch?: string | null;
   createdAt?: number;
 }
 

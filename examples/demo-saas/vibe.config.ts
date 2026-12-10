@@ -37,6 +37,7 @@ export default {
       projectName: "demo-saas",
       region: "aws-us-east-2",
       branch: "main",
+      previewBranch: "preview",
       databaseName: "neondb",
       pooled: true
     }

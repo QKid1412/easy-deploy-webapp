@@ -26,14 +26,21 @@ import type { ProviderId } from '../credentials/types.js';
 import { writeText } from '../utils/fs.js';
 import { VibeError, errorMessage } from '../utils/errors.js';
 import { mask } from '../utils/mask.js';
-import { EnvManifest, type EnvVarSpec } from '../environment/manifest.js';
+import { EnvManifest, valueFor, type EnvVarSpec } from '../environment/manifest.js';
 import { backendHost, enabledProviders, webHost } from '../providers/registry.js';
 import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
-import { runsMigrations, validateConsistency, type AppTarget, type VibeConfig } from '../config/schema.js';
+import {
+  migratesPreviewBranch,
+  neonPreviewBranch,
+  runsMigrations,
+  validateConsistency,
+  type AppTarget,
+  type VibeConfig,
+} from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type ProjectState } from './state.js';
 import { verifyDeployment } from './verify.js';
@@ -394,9 +401,10 @@ async function runStages(
     });
   }
 
-  for (const manifest of [webManifest, backendManifest]) {
-    for (const spec of manifest?.entries() ?? []) context.environment.set(spec.key, spec.value);
-  }
+  // What this deploy's apps see: the backend (one environment) its production
+  // values, the website the values for the target being deployed.
+  for (const spec of backendManifest?.entries() ?? []) context.environment.set(spec.key, spec.value);
+  for (const spec of webManifest?.entries() ?? []) context.environment.set(spec.key, valueFor(spec, options.target));
   await tracker.done('environment', `${pushedTotal} settings`);
 
   // --- Migrations ---------------------------------------------------------
@@ -406,32 +414,41 @@ async function runStages(
     logger.section('Drizzle');
     tracker.start('migrations');
     const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
-    const databaseUrl = context.environment.get(names.direct) ?? context.environment.get(names.pooled);
+    // A preview deploy migrates the preview branch, never production.
+    const preview = migratesPreviewBranch(config, options.target);
+    const production = (key: string) => backendManifest?.get(key)?.value ?? webManifest?.get(key)?.value;
+    const databaseUrl = preview
+      ? previewDatabaseUrl(webManifest, names)
+      : production(names.direct) ?? production(names.pooled);
 
     if (!databaseUrl) {
       logger.warn('No DATABASE_URL available - skipping migrations.');
       migrationStatus = 'skipped';
     } else {
+      if (preview) logger.info(`Migrating the preview database (Neon branch "${neonPreviewBranch(config)}")`);
       const result = await (options.migrate ?? runMigrations)({
         projectRoot: options.projectRoot,
         config,
         databaseUrl,
+        database: preview ? 'preview' : 'production',
         dryRun: false,
         assumeYes: options.assumeYes,
         force: options.force,
-        previous: context.state.migrations,
+        previous: preview ? context.state.neon?.previewMigrations : context.state.migrations,
       });
 
       migrationStatus = result.status;
 
       if (result.status === 'applied') {
         logger.success('Migration completed');
+        const applied = {
+          lastAppliedHash: result.hash,
+          lastAppliedAt: new Date().toISOString(),
+          appliedFiles: result.appliedFiles,
+        };
         await context.saveState((state) => {
-          state.migrations = {
-            lastAppliedHash: result.hash,
-            lastAppliedAt: new Date().toISOString(),
-            appliedFiles: result.appliedFiles,
-          };
+          if (preview) state.neon = { ...state.neon, previewMigrations: applied };
+          else state.migrations = applied;
         });
       } else if (result.status === 'declined') {
         throw new VibeError('Deployment stopped before the database was modified', {
@@ -654,6 +671,27 @@ function validateManifest(manifest: EnvManifest, label: string, quiet = false): 
     });
   }
   if (!quiet) logger.success(`${manifest.size()} ${label} setting(s) validated`);
+}
+
+/**
+ * The preview branch's URL for migrations (direct, else pooled). Stops the
+ * deploy rather than fall back to production's.
+ */
+function previewDatabaseUrl(manifest: EnvManifest | null, names: { pooled: string; direct: string }): string {
+  const spec = manifest?.get(names.direct) ?? manifest?.get(names.pooled);
+  const url = spec?.valueByTarget?.preview;
+  if (!spec || !url || url === spec.value) {
+    throw new VibeError('The preview database is not available', {
+      provider: 'neon',
+      reason: `A preview deploy migrates the Neon preview branch, but ${names.direct} / ${names.pooled} has no preview value for the website.`,
+      fix: [
+        'Re-run: vibe-deploy deploy --preview',
+        'Or set database.neon.previewBranch to false in vibe.config.ts to migrate production on every deploy.',
+      ],
+      changesMade: true,
+    });
+  }
+  return url;
 }
 
 /** Attaches the failing provider's name to an error without losing its fix. */

@@ -9,8 +9,12 @@
  * The connection string is fetched fresh on every deploy (it embeds a
  * password, so it is never written to the project directory) and is registered
  * with the masker before it can reach a log line.
+ *
+ * Unless database.neon.previewBranch is false, a second branch (default
+ * "preview", a child of the production branch) serves the preview and
+ * development targets, so previews never read or migrate production data.
  */
-import type { VibeConfig } from '../../config/schema.js';
+import { neonPreviewBranch, type VibeConfig } from '../../config/schema.js';
 import { getCredentials, saveCredentials } from '../../credentials/manager.js';
 import type { NeonCredentials } from '../../credentials/types.js';
 import { logger } from '../../core/logger.js';
@@ -29,6 +33,7 @@ import type {
 } from '../types.js';
 import {
   NeonClient,
+  type NeonBranch,
   NEON_API_KEY_URL,
   NEON_REGIONS,
   neonClient,
@@ -209,6 +214,22 @@ class NeonProvider implements Provider {
     const settings = context.config.database?.neon;
     const name = settings?.projectName ?? neonProjectName(context.config.projectName);
     const known = context.state.neon?.projectId ?? settings?.projectId;
+    const previewName = neonPreviewBranch(context.config);
+    const previewKnown = Boolean(previewName && context.state.neon?.previewBranchId && context.state.neon.previewBranchName === previewName);
+    const previewAction: PlannedAction[] = previewName
+      ? [
+          {
+            provider: 'neon',
+            kind: previewKnown ? 'reuse' : 'create',
+            title: previewKnown
+              ? `Reuse Neon preview branch "${previewName}"`
+              : `Create or reuse Neon preview branch "${previewName}"`,
+            detail: previewKnown
+              ? `Branch id: ${context.state.neon?.previewBranchId}; used by preview and development`
+              : `A copy of "${settings?.branch ?? 'main'}" as of creation; used by preview and development`,
+          },
+        ]
+      : [];
 
     return [
       {
@@ -219,6 +240,7 @@ class NeonProvider implements Provider {
           ? `Project id: ${known}`
           : `Region: ${regionLabel(settings?.region ?? 'aws-us-east-2')}`,
       },
+      ...previewAction,
       {
         provider: 'neon',
         kind: 'verify',
@@ -330,6 +352,62 @@ class NeonProvider implements Provider {
     });
 
     logger.success(`Branch "${branch.name}", database "${database.name}"`);
+
+    const previewName = neonPreviewBranch(context.config);
+    if (previewName) await this.ensurePreviewBranch(context, client, project.id, branch, previewName);
+  }
+
+  /**
+   * Gets or creates the preview branch: the recorded id while its name still
+   * matches, else a branch with that name, else a new child of `production`.
+   * Never more than one, and never the production branch itself.
+   */
+  private async ensurePreviewBranch(
+    context: DeploymentContext,
+    client: NeonClient,
+    projectId: string,
+    production: NeonBranch,
+    name: string,
+  ): Promise<void> {
+    const recordedId = context.state.neon?.previewBranchId;
+    let preview = recordedId ? await client.getBranch(projectId, recordedId) : null;
+    if (preview && preview.name !== name) preview = null;
+    preview ??= await client.findBranchByName(projectId, name);
+
+    if (preview?.id === production.id) {
+      throw new VibeError(`The Neon preview branch "${name}" is the production branch`, {
+        provider: 'neon',
+        reason: 'Preview deploys and local development would use, and migrate, the production database.',
+        fix: ['Set database.neon.previewBranch in vibe.config.ts to another name, or to false.'],
+        changesMade: true,
+      });
+    }
+
+    let created = false;
+    if (preview) {
+      logger.success(`Preview branch "${preview.name}" ready`);
+    } else {
+      try {
+        preview = await ui.withSpinner(`Creating Neon preview branch "${name}" from "${production.name}"`, async () =>
+          client.createBranch({ projectId, parentId: production.id, name }),
+        );
+      } catch (error) {
+        throw branchLimitError(error, name) ?? error;
+      }
+      created = true;
+      logger.success(`Preview branch "${preview.name}" created (a copy of "${production.name}" as of now)`);
+    }
+
+    const branch = preview;
+    await context.saveState((state) => {
+      state.neon = {
+        ...state.neon,
+        previewBranchId: branch.id,
+        previewBranchName: branch.name,
+        // A new branch is a copy of production, migrations included.
+        ...(created ? { previewMigrations: state.migrations ? structuredClone(state.migrations) : undefined } : {}),
+      };
+    });
   }
 
   async configureEnvironment(context: DeploymentContext): Promise<EnvVarSpec[]> {
@@ -345,29 +423,49 @@ class NeonProvider implements Provider {
     }
 
     const pooled = settings?.pooled !== false;
-    const uri = await client.getConnectionUri({
-      projectId: state.projectId,
-      branchId: state.branchId,
-      databaseName: state.databaseName,
-      roleName: state.roleName,
-      pooled,
-    });
+    const projectId = state.projectId;
+    const uriFor = (branchId: string | undefined, usePooler: boolean) =>
+      client.getConnectionUri({
+        projectId,
+        branchId,
+        databaseName: state.databaseName as string,
+        roleName: state.roleName as string,
+        pooled: usePooler,
+      });
 
+    const uri = await uriFor(state.branchId, pooled);
     logger.success(`DATABASE_URL configured (${previewConnectionString(uri)})`);
+
+    // Preview and development get the preview branch; production keeps the
+    // main one. A Render backend has one environment, so it pushes production.
+    const previewBranchId = await this.previewBranchId(context, client, projectId);
+    const previewUri = previewBranchId ? await uriFor(previewBranchId, pooled) : null;
+    const forOthers = (value: string | null) =>
+      value ? { valueByTarget: { preview: value, development: value } } : {};
 
     // The app that connects (website and/or backend) and the names it reads.
     const app = settings?.app ?? 'web';
     const names = settings?.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
+    const branchNote = previewUri
+      ? ` Production uses branch "${state.branchName ?? 'main'}"; preview and development use "${context.state.neon?.previewBranchName ?? neonPreviewBranch(context.config)}".`
+      : '';
+
+    if (previewUri && app === 'both' && context.target === 'preview' && !context.dryRun) {
+      logger.warn(
+        'The backend has one environment and keeps the production database; only the website preview uses (and migrations on this deploy update) the preview branch.',
+      );
+    }
 
     const specs: EnvVarSpec[] = [
       {
         key: names.pooled,
         app,
         value: uri,
+        ...forOthers(previewUri),
         targets: ['production', 'preview', 'development'],
         sensitive: true,
         source: 'neon',
-        description: `Neon ${pooled ? 'pooled' : 'direct'} connection string.`,
+        description: `Neon ${pooled ? 'pooled' : 'direct'} connection string.${branchNote}`,
         connectionString: true,
       },
     ];
@@ -375,18 +473,14 @@ class NeonProvider implements Provider {
     // Migrations must not run over the pooler, so expose a direct URL
     // alongside the pooled one when pooling is enabled.
     if (pooled) {
-      const direct = await client.getConnectionUri({
-        projectId: state.projectId,
-        branchId: state.branchId,
-        databaseName: state.databaseName,
-        roleName: state.roleName,
-        pooled: false,
-      });
+      const direct = await uriFor(state.branchId, false);
+      const previewDirect = previewBranchId ? await uriFor(previewBranchId, false) : null;
 
       specs.push({
         key: names.direct,
         app,
         value: direct,
+        ...forOthers(previewDirect),
         targets: ['production', 'preview', 'development'],
         sensitive: true,
         source: 'neon',
@@ -397,6 +491,49 @@ class NeonProvider implements Provider {
 
     return specs;
   }
+
+  /**
+   * The preview branch's id, or null when the switch is off. Read-only: `env`
+   * commands run without provisioning, so an unrecorded branch is looked up by
+   * name. A missing one is an error, never a silent fallback to production.
+   */
+  private async previewBranchId(context: DeploymentContext, client: NeonClient, projectId: string): Promise<string | null> {
+    const name = neonPreviewBranch(context.config);
+    if (!name) return null;
+    const recorded = context.state.neon;
+    if (recorded?.previewBranchId && recorded.previewBranchName === name) return recorded.previewBranchId;
+
+    const found = await client.findBranchByName(projectId, name);
+    if (found && found.id !== recorded?.branchId) return found.id;
+    throw new VibeError(`Neon preview branch "${name}" is not set up yet`, {
+      provider: 'neon',
+      reason: 'Preview and development settings use their own database branch, which the next deploy creates.',
+      fix: ['Run: vibe-deploy deploy', 'Or set database.neon.previewBranch to false in vibe.config.ts to give every environment the production database.'],
+    });
+  }
+}
+
+/**
+ * Neon answers a branch create over the plan's limit with 422
+ * BRANCHES_LIMIT_EXCEEDED ("branches limit exceeded"). Null for other errors.
+ */
+function branchLimitError(error: unknown, name: string): VibeError | null {
+  if (!(error instanceof VibeError)) return null;
+  const text = `${error.reason ?? ''} ${error.message}`;
+  // 429 is a rate limit: transient, not the plan's branch allowance.
+  if (error.status === 429 || !/limit|quota/i.test(text)) return null;
+  return new VibeError(`Neon could not create the preview branch "${name}": branch limit reached`, {
+    provider: 'neon',
+    reason: `Neon said: "${error.reason ?? error.message}". Your Neon plan allows a limited number of branches per project.`,
+    fix: [
+      'Delete branches you no longer use: Neon console -> your project -> Branches.',
+      'Or set database.neon.previewBranch to false in vibe.config.ts (preview deploys and local development then use the production database).',
+      'Then re-run: vibe-deploy deploy',
+    ],
+    changesMade: true,
+    status: error.status,
+    cause: error,
+  });
 }
 
 export const neonProvider = new NeonProvider();

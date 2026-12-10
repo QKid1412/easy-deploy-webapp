@@ -43,6 +43,11 @@ export interface NeonState {
   roleName?: string;
   region?: string;
   createdByVibeDeploy?: boolean;
+  /** The branch preview and development settings use (database.neon.previewBranch). */
+  previewBranchId?: string;
+  previewBranchName?: string;
+  /** Migrations applied to the preview branch; `migrations` is production's. */
+  previewMigrations?: MigrationState;
 }
 
 export interface StripeState {

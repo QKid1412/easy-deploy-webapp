@@ -85,7 +85,10 @@ and every configured provider, and prints a fix for each problem. Add
 | --- | --- |
 | `Neon branch "<name>" does not exist` | Create it in the Neon console, or set `database.neon.branch` to an existing branch. |
 | `Neon project has no branches` / `Neon branch has no databases` | The project is empty or still initialising; check it in the Neon console. |
-| `This migration contains destructive statements:` | Working as designed. Type `DELETE PRODUCTION DATA` to proceed, pass `--force` non-interactively, or change the schema (e.g. rename in two deploys: add and backfill, then drop). Declining ends with `Deployment stopped before the database was modified`. |
+| `Neon could not create the preview branch "<name>": branch limit reached` | The Neon plan's branches-per-project limit. Delete unused branches (Neon console → project → Branches), or set `database.neon.previewBranch: false` (previews and `env pull` then use production). |
+| `Neon preview branch "<name>" is not set up yet` (from `env`) | The preview branch is created by a deploy: `vibe-deploy deploy`, or `previewBranch: false`. |
+| `The preview database is not available` | A preview deploy found no preview-branch URL to migrate, and stopped rather than migrate production. Deploy again, or set `previewBranch: false`. |
+| `This migration contains destructive statements:` | Working as designed. Type `DELETE PRODUCTION DATA` (`DELETE PREVIEW DATA` on a preview deploy) to proceed, pass `--force` non-interactively, or change the schema (e.g. rename in two deploys: add and backfill, then drop). Declining ends with `Deployment stopped before the database was modified`. |
 | `drizzle-kit generate failed` | A schema error: `npx drizzle-kit generate --config drizzle.config.ts`. |
 | `Database migration failed` | The output names the failing statement. The database may be partly migrated; fix and redeploy. |
 | `Migrations are disabled in vibe.config.ts.` / `No drizzle.config.ts found …` / `drizzle-kit is not a dependency …` | Migrations skipped. For the last: `npm install -D drizzle-kit`. |

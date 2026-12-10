@@ -4,7 +4,7 @@
  * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
  * only: no resource is created and no credential is written.
  */
-import { runsMigrations, type VibeConfig } from '../config/schema.js';
+import { migratesPreviewBranch, neonPreviewBranch, runsMigrations, type VibeConfig } from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
@@ -81,7 +81,9 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
       actions.push({
         provider: 'drizzle',
         kind: 'update',
-        title: 'Generate and apply database migrations',
+        title: migratesPreviewBranch(config, context.target)
+          ? `Generate and apply database migrations to the Neon preview branch "${neonPreviewBranch(config)}"`
+          : 'Generate and apply database migrations',
         detail: 'Destructive statements stop the deploy and ask for confirmation.',
       });
     }
@@ -118,7 +120,7 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     );
   }
 
-  const steps = buildSteps(config, await hasCommand('vercel'));
+  const steps = buildSteps(config, await hasCommand('vercel'), context.target);
 
   return {
     projectName: config.projectName,
@@ -137,7 +139,11 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
  * there is a backend - in the order the engine runs them (the backend is
  * deployed before the website).
  */
-export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] {
+export function buildSteps(
+  config: VibeConfig,
+  hasVercelCli: boolean,
+  target: 'production' | 'preview' = 'production',
+): string[] {
   const steps: string[] = [];
   const website = config.deployment.provider === 'vercel';
   const backend = config.backend?.render;
@@ -147,11 +153,15 @@ export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] 
   if (website && config.deployment.analytics) steps.push('Enable Vercel Web Analytics');
   if (backend) steps.push('Link/create Render backend service');
   if (config.services.database === 'neon') steps.push('Create/reuse Neon database');
+  const previewBranch = neonPreviewBranch(config);
+  if (previewBranch) steps.push(`Create/reuse Neon preview branch "${previewBranch}" (preview and development)`);
   if (config.services.payments === 'stripe') steps.push('Configure Stripe');
   if (config.services.storage === 'r2') steps.push('Configure R2 bucket');
   if (config.services.email === 'resend') steps.push('Configure Resend');
   steps.push('Configure environment variables');
-  if (runsMigrations(config)) steps.push('Run database migrations');
+  if (runsMigrations(config)) {
+    steps.push(migratesPreviewBranch(config, target) ? `Run database migrations (on the "${previewBranch}" branch)` : 'Run database migrations');
+  }
   if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);
   if (website) {
     steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');

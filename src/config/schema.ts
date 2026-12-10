@@ -209,6 +209,11 @@ export const vibeConfigSchema = z.object({
           region: z.string().default('aws-us-east-2'),
           /** Neon branch to deploy against. */
           branch: z.string().default('main'),
+          /**
+           * Branch the website's preview and development settings use, created
+           * from the production branch. `false` gives every target production.
+           */
+          previewBranch: z.union([z.literal(false), z.string().trim().min(1)]).default('preview'),
           databaseName: z.string().default('neondb'),
           /** Use the pooled (PgBouncer) connection string. */
           pooled: z.boolean().default(true),
@@ -225,6 +230,7 @@ export const vibeConfigSchema = z.object({
         .prefault({
           region: 'aws-us-east-2',
           branch: 'main',
+          previewBranch: 'preview',
           databaseName: 'neondb',
           pooled: true,
           app: 'web',
@@ -431,6 +437,22 @@ export function runsMigrations(config: VibeConfig): boolean {
   return config.services.orm === 'drizzle' && config.migrations?.enabled !== false;
 }
 
+/** The Neon branch for preview and development settings, or null when switched off. */
+export function neonPreviewBranch(config: VibeConfig): string | null {
+  if (config.services.database !== 'neon') return null;
+  const name = config.database?.neon.previewBranch ?? 'preview';
+  return name === false ? null : name;
+}
+
+/**
+ * True when a deploy to `target` migrates the preview branch instead of
+ * production: a preview deploy whose website uses the database. A backend-only
+ * database stays on production (Render has one environment).
+ */
+export function migratesPreviewBranch(config: VibeConfig, target: 'production' | 'preview'): boolean {
+  return target === 'preview' && neonPreviewBranch(config) !== null && (config.database?.neon.app ?? 'web') !== 'backend';
+}
+
 export function validateConsistency(config: VibeConfig): ConfigValidationIssue[] {
   const issues: ConfigValidationIssue[] = [];
 
@@ -537,6 +559,14 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     issues.push({
       path: 'database',
       message: 'services.database is "neon" but the database block is missing.',
+    });
+  }
+
+  const previewBranch = neonPreviewBranch(config);
+  if (previewBranch !== null && previewBranch === (config.database?.neon.branch ?? 'main')) {
+    issues.push({
+      path: 'database.neon.previewBranch',
+      message: `The preview branch must differ from the production branch ("${previewBranch}"). Pick another name, or set it to false.`,
     });
   }
 

@@ -15,7 +15,7 @@ target being deployed.
 
 | Variable | From | Sensitive | App | Set when |
 | --- | --- | --- | --- | --- |
-| `DATABASE_URL` | Neon, pooled (direct if `pooled: false`) | yes | `database.neon.app` (default web) | Neon enabled |
+| `DATABASE_URL` | Neon, pooled (direct if `pooled: false`); [which branch](#which-database-each-target-gets) | yes | `database.neon.app` (default web) | Neon enabled |
 | `DATABASE_URL_UNPOOLED` | Neon, direct - for migrations | yes | same | `pooled` is true (the default) |
 | `STRIPE_SECRET_KEY` | Stripe, the project's environment | yes | `payments.stripe.app` (default) | Stripe enabled |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint | yes | same | webhook enabled and its signing secret is on this machine |
@@ -34,6 +34,18 @@ project does not have is a config error. The Neon names are configurable:
 `database.neon.variables.pooled` / `.direct`.
 `NEXT_PUBLIC_APP_URL` and the Stripe publishable key always use the
 `NEXT_PUBLIC_` prefix, whatever the framework.
+
+### Which database each target gets
+
+| Target | Neon branch in `DATABASE_URL` / `DATABASE_URL_UNPOOLED` |
+| --- | --- |
+| production (Vercel) | `database.neon.branch` (default `main`) |
+| preview (Vercel), development (`env pull`) | `database.neon.previewBranch` (default `preview`) |
+| Render backend (one environment) | production's |
+
+With `previewBranch: false`, every target gets production's. Otherwise Vercel
+holds each of these variables twice: one for production, one for preview and
+development. See [PROVIDERS.md](PROVIDERS.md#neon-postgresql).
 
 ### Growth (only when configured, website only)
 

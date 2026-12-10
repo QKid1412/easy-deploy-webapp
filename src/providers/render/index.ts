@@ -229,6 +229,8 @@ class RenderProvider implements Provider {
     const settings = context.config.backend?.render;
     if (!settings) return { pushed: 0, unchanged: 0 };
     const { client, credentials } = await renderClient();
+    // One environment: `value` is the production value, never a per-target
+    // one (so the database stays production's, see database.neon.previewBranch).
     const envVars = specs.filter((spec) => spec.targets.includes(context.target)).map((spec) => ({ key: spec.key, value: spec.value }));
 
     const serviceId = context.state.render?.serviceId;

@@ -22,7 +22,7 @@ import { hasCommand, run } from '../../utils/exec.js';
 import { registerSecret } from '../../utils/mask.js';
 import { vercelProjectName } from '../../utils/slug.js';
 import { sleep } from '../../utils/http.js';
-import type { EnvVarSpec, EnvTarget } from '../../environment/manifest.js';
+import { targetGroups, type EnvVarSpec } from '../../environment/manifest.js';
 import type {
   DeploymentContext,
   PlannedAction,
@@ -441,23 +441,45 @@ class VercelProvider implements Provider {
     const existing = await client.listEnv(projectId).catch(() => []);
     const existingKeys = new Map(existing.map((variable) => [variable.key, variable]));
 
+    // A variable with per-target values (the Neon preview branch) becomes one
+    // Vercel variable per distinct value.
     const payload = specs
       .filter((spec) => spec.targets.length > 0)
-      .map((spec) => ({
-        key: spec.key,
-        value: spec.value,
-        target: spec.targets as EnvTarget[],
-        // Secrets are encrypted at rest. Anyone with access to the project can
-        // still reveal them (dashboard, `vercel env pull`), which the CLI build
-        // path needs; public values stay plain so they can be inspected.
-        type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
-        comment: spec.description,
-      }));
+      .flatMap((spec) =>
+        targetGroups(spec).map((group) => ({
+          key: spec.key,
+          value: group.value,
+          target: group.targets,
+          // Secrets are encrypted at rest. Anyone with access to the project can
+          // still reveal them (dashboard, `vercel env pull`), which the CLI build
+          // path needs; public values stay plain so they can be inspected.
+          type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
+          comment: spec.description,
+        })),
+      );
+
+    // Vercel refuses a second variable with the same key on an overlapping
+    // target, and upsert only replaces one with the same targets. So when the
+    // split changes (one value for all targets <-> per-target values), the
+    // old variables of that key go first. Branch-specific ones are not ours.
+    const sameTargets = (a: string[], b: string[]) => a.length === b.length && a.every((target) => b.includes(target));
+    const stale = existing.filter((variable) => {
+      if (variable.gitBranch) return false;
+      const targets = Array.isArray(variable.target) ? variable.target : [variable.target];
+      const ours = payload.filter((entry) => entry.key === variable.key);
+      return (
+        ours.length > 0 &&
+        !ours.some((entry) => sameTargets(entry.target, targets)) &&
+        ours.some((entry) => entry.target.some((target) => targets.includes(target)))
+      );
+    });
+    for (const variable of stale) await client.deleteEnv(projectId, variable.id);
 
     await client.upsertEnv(projectId, payload);
 
-    const created = payload.filter((variable) => !existingKeys.has(variable.key)).length;
-    return { pushed: created, unchanged: payload.length - created };
+    const keys = new Set(payload.map((variable) => variable.key));
+    const created = [...keys].filter((key) => !existingKeys.has(key)).length;
+    return { pushed: created, unchanged: keys.size - created };
   }
 
   /**

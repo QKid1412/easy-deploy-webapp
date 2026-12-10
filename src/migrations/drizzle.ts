@@ -168,6 +168,8 @@ export interface MigrationRunOptions {
   previous?: MigrationState;
   /** Connection string used for the migration. Prefer a direct (unpooled) URL. */
   databaseUrl: string;
+  /** Which database `databaseUrl` is (the Neon preview branch or production). Default production. */
+  database?: 'production' | 'preview';
   dryRun: boolean;
   assumeYes: boolean;
   /** Skip the destructive-change confirmation. Only set by --force. */
@@ -284,12 +286,13 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     }
     logger.print('');
 
+    const preview = options.database === 'preview';
     const approved = await ui.confirmDangerous({
-      message: 'This will permanently delete data from your production database.',
+      message: `This will permanently delete data from your ${preview ? 'preview' : 'production'} database.`,
       detail: 'vibe-deploy never runs a destructive migration without an explicit confirmation.',
       force: options.force,
       // A destructive migration is irreversible: a yes/no is not enough.
-      phrase: 'DELETE PRODUCTION DATA',
+      phrase: preview ? 'DELETE PREVIEW DATA' : 'DELETE PRODUCTION DATA',
     });
 
     if (!approved) {

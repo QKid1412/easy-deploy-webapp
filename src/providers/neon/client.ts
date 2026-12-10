@@ -38,6 +38,7 @@ export interface NeonProject {
 export interface NeonBranch {
   id: string;
   name: string;
+  parent_id?: string;
   primary?: boolean;
   default?: boolean;
   current_state?: string;
@@ -156,11 +157,51 @@ export class NeonClient {
     return { project: response.project, connectionUris: response.connection_uris ?? [] };
   }
 
+  /** Every branch, following `pagination.next` (a missed one would be created twice). */
   async listBranches(projectId: string): Promise<NeonBranch[]> {
-    const response = await this.http.get<{ branches: NeonBranch[] }>(
-      `projects/${encodeURIComponent(projectId)}/branches`,
+    const branches: NeonBranch[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const response = await this.http.get<{ branches: NeonBranch[]; pagination?: { next?: string } }>(
+        `projects/${encodeURIComponent(projectId)}/branches`,
+        { query: { cursor } },
+      );
+      const batch = response.branches ?? [];
+      branches.push(...batch);
+      const next = response.pagination?.next;
+      if (batch.length === 0 || !next || next === cursor) break;
+      cursor = next;
+    }
+    return branches;
+  }
+
+  async getBranch(projectId: string, branchId: string): Promise<NeonBranch | null> {
+    const response = await this.http.get<{ branch: NeonBranch } | null>(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
+      { nullOn: [404] },
     );
-    return response.branches ?? [];
+    return response?.branch ?? null;
+  }
+
+  /** Exact name match; Neon's `search` parameter also matches parts of names and ids. */
+  async findBranchByName(projectId: string, name: string): Promise<NeonBranch | null> {
+    const branches = await this.listBranches(projectId);
+    return branches.find((branch) => branch.name === name) ?? null;
+  }
+
+  /**
+   * Creates a branch from `parentId` (a copy of its data at this moment) with
+   * a read-write compute endpoint, so it can be connected to straight away.
+   */
+  async createBranch(input: { projectId: string; parentId: string; name: string }): Promise<NeonBranch> {
+    const response = await this.http.post<{ branch: NeonBranch }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches`,
+      {
+        branch: { name: input.name, parent_id: input.parentId },
+        endpoints: [{ type: 'read_write' }],
+      },
+    );
+    return response.branch;
   }
 
   async listDatabases(projectId: string, branchId: string): Promise<NeonDatabase[]> {

@@ -298,11 +298,12 @@ async function finalCheck(
   config: VibeConfig,
   offline: boolean,
   installPackage?: PackageInstaller,
+  target: 'production' | 'preview' = 'production',
 ): Promise<VibeConfig | null> {
   let current = config;
 
   for (;;) {
-    const report = await runPreflight(projectRoot, current, analysis, { live: !offline });
+    const report = await runPreflight(projectRoot, current, analysis, { live: !offline, target });
     renderPreflight(report);
 
     const fixable = [...report.blockers, ...report.warnings].filter((check) => check.fix);
@@ -442,7 +443,7 @@ export async function runGuidedDeploy(options: GuidedDeployOptions): Promise<num
   done('Everything is connected.');
 
   // --- Final check ---------------------------------------------------------
-  const checked = await finalCheck(projectRoot, analysis, config, options.offlinePreflight ?? false, options.installPackage);
+  const checked = await finalCheck(projectRoot, analysis, config, options.offlinePreflight ?? false, options.installPackage, target);
   if (!checked) return 0;
   config = checked;
 

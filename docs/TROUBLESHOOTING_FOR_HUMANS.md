@@ -53,6 +53,11 @@ it failed.
    a changed password is picked up automatically.
 3. **Works online but not on your computer?** Run `vibe-deploy env pull`. It
    writes the settings to `.env.local`, which is never uploaded.
+4. **Preview site or your computer shows old or different data?** That's on
+   purpose: they use a separate copy of the database (a Neon branch called
+   *preview*), copied from your live data when a deploy first created it. Changes
+   there never touch your live site. To get a fresh copy, delete the
+   *preview* branch in the Neon console and deploy again.
 
 ## "My uploaded images aren't showing"
 

@@ -18,7 +18,13 @@ export const ALL_TARGETS: EnvTarget[] = ['development', 'preview', 'production']
 
 export interface EnvVarSpec {
   key: string;
+  /** The value, for every target without an entry in `valueByTarget`. */
   value: string;
+  /**
+   * A different value for some targets (the Neon preview branch for preview
+   * and development). Hosts with one environment (Render) use `value`.
+   */
+  valueByTarget?: Partial<Record<EnvTarget, string>>;
   /** Environments this value applies to. */
   targets: EnvTarget[];
   /** Server-only secret. Never allowed in a client-exposed variable. */
@@ -55,6 +61,26 @@ const CLIENT_EXPOSED_PREFIXES = [
   'SANITY_STUDIO_',
   'REDWOOD_ENV_',
 ];
+
+/** The value `spec` has for `target`. */
+export function valueFor(spec: EnvVarSpec, target: EnvTarget): string {
+  return spec.valueByTarget?.[target] ?? spec.value;
+}
+
+/**
+ * The spec's targets grouped by value, for hosts that store one value per
+ * target (Vercel). One group when there are no per-target values.
+ */
+export function targetGroups(spec: EnvVarSpec): Array<{ value: string; targets: EnvTarget[] }> {
+  const groups: Array<{ value: string; targets: EnvTarget[] }> = [];
+  for (const target of spec.targets) {
+    const value = valueFor(spec, target);
+    const group = groups.find((candidate) => candidate.value === value);
+    if (group) group.targets.push(target);
+    else groups.push({ value, targets: [target] });
+  }
+  return groups;
+}
 
 export function isClientExposed(key: string): boolean {
   return CLIENT_EXPOSED_PREFIXES.some((prefix) => key.startsWith(prefix));
@@ -236,13 +262,12 @@ export class EnvManifest {
 
   /** Human-readable, fully masked listing. */
   toMaskedLines(): string[] {
+    const show = (spec: EnvVarSpec, value: string) =>
+      spec.connectionString ? previewConnectionString(value) : spec.sensitive ? previewSecret(value) : mask(value);
     return this.entries().map((spec) => {
-      const preview = spec.connectionString
-        ? previewConnectionString(spec.value)
-        : spec.sensitive
-          ? previewSecret(spec.value)
-          : mask(spec.value);
-      return `${spec.key}=${preview}`;
+      const [first, ...others] = targetGroups(spec);
+      if (!first || others.length === 0) return `${spec.key}=${show(spec, spec.value)}`;
+      return `${spec.key}=${[first, ...others].map((group) => `${show(spec, group.value)} (${group.targets.join(', ')})`).join('; ')}`;
     });
   }
 
@@ -268,7 +293,7 @@ export class EnvManifest {
       lines.push(`# --- ${source} ---`);
       for (const spec of specs) {
         if (spec.description) lines.push(`# ${spec.description}`);
-        lines.push(`${spec.key}=${quoteIfNeeded(spec.value)}`);
+        lines.push(`${spec.key}=${quoteIfNeeded(valueFor(spec, target))}`);
       }
       lines.push('');
     }

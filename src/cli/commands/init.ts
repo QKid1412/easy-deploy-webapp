@@ -426,6 +426,7 @@ export async function buildConfig(
         projectName: current?.database?.neon.projectName ?? slugify(projectName),
         region,
         branch: current?.database?.neon.branch ?? 'main',
+        previewBranch: current?.database?.neon.previewBranch ?? 'preview',
         databaseName: current?.database?.neon.databaseName ?? 'neondb',
         pooled: current?.database?.neon.pooled ?? true,
         app: current?.database?.neon.app ?? detection.databaseApp,
