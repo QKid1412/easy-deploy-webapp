@@ -10,6 +10,9 @@ import { afterAll } from 'vitest';
 
 const home = mkdtempSync(join(tmpdir(), 'vibe-deploy-home-'));
 process.env.VIBE_DEPLOY_HOME = home;
+// The suite may itself run in GitHub Actions: tests opt in to CI behaviour.
+delete process.env.GITHUB_ACTIONS;
+delete process.env.VIBE_DEPLOY_CREDENTIALS;
 
 afterAll(() => {
   rmSync(home, { recursive: true, force: true });

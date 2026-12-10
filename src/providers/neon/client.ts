@@ -6,7 +6,7 @@
  */
 import { HttpClient } from '../../utils/http.js';
 import { registerSecret } from '../../utils/mask.js';
-import { AuthError } from '../../utils/errors.js';
+import { AuthError, VibeError } from '../../utils/errors.js';
 import { requireCredentials } from '../../credentials/manager.js';
 import type { NeonCredentials } from '../../credentials/types.js';
 
@@ -38,10 +38,26 @@ export interface NeonProject {
 export interface NeonBranch {
   id: string;
   name: string;
+  parent_id?: string;
+  /** Where in the parent's history the branch starts (a Postgres LSN). */
+  parent_lsn?: string;
+  created_at?: string;
   primary?: boolean;
   default?: boolean;
   current_state?: string;
 }
+
+/** An asynchronous Neon job, e.g. the steps of a branch restore. */
+export interface NeonOperation {
+  id: string;
+  action?: string;
+  /** scheduling, running, finished, failed, error, cancelling, cancelled, skipped */
+  status: string;
+}
+
+/** Operation states after which nothing changes any more. */
+export const NEON_OPERATION_DONE = ['finished', 'skipped'];
+export const NEON_OPERATION_FAILED = ['failed', 'error', 'cancelled'];
 
 export interface NeonDatabase {
   id: number;
@@ -95,11 +111,21 @@ export class NeonClient {
     return response?.organizations ?? [];
   }
 
+  /** Every project, following Neon's cursor pagination (a missed one would be recreated). */
   async listProjects(orgId?: string | null): Promise<NeonProject[]> {
-    const response = await this.http.get<{ projects: NeonProject[] }>('projects', {
-      query: { limit: 100, org_id: orgId ?? undefined },
-    });
-    return response.projects ?? [];
+    const limit = 400;
+    const projects: NeonProject[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const response = await this.http.get<{ projects: NeonProject[]; pagination?: { cursor?: string } }>('projects', {
+        query: { limit, org_id: orgId ?? undefined, cursor },
+      });
+      const batch = response.projects ?? [];
+      projects.push(...batch);
+      cursor = response.pagination?.cursor;
+      if (batch.length < limit || !cursor) break;
+    }
+    return projects;
   }
 
   async getProject(projectId: string): Promise<NeonProject | null> {
@@ -146,11 +172,104 @@ export class NeonClient {
     return { project: response.project, connectionUris: response.connection_uris ?? [] };
   }
 
+  /** Every branch, following `pagination.next` (a missed one would be created twice). */
   async listBranches(projectId: string): Promise<NeonBranch[]> {
-    const response = await this.http.get<{ branches: NeonBranch[] }>(
-      `projects/${encodeURIComponent(projectId)}/branches`,
+    const branches: NeonBranch[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const response = await this.http.get<{ branches: NeonBranch[]; pagination?: { next?: string } }>(
+        `projects/${encodeURIComponent(projectId)}/branches`,
+        { query: { cursor } },
+      );
+      const batch = response.branches ?? [];
+      branches.push(...batch);
+      const next = response.pagination?.next;
+      if (batch.length === 0 || !next || next === cursor) break;
+      cursor = next;
+    }
+    return branches;
+  }
+
+  async getBranch(projectId: string, branchId: string): Promise<NeonBranch | null> {
+    const response = await this.http.get<{ branch: NeonBranch } | null>(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
+      { nullOn: [404] },
     );
-    return response.branches ?? [];
+    return response?.branch ?? null;
+  }
+
+  /** Exact name match; Neon's `search` parameter also matches parts of names and ids. */
+  async findBranchByName(projectId: string, name: string): Promise<NeonBranch | null> {
+    const branches = await this.listBranches(projectId);
+    return branches.find((branch) => branch.name === name) ?? null;
+  }
+
+  /**
+   * Creates a branch from `parentId` (a copy of its data at this moment) with
+   * a read-write compute endpoint, so it can be connected to straight away.
+   */
+  async createBranch(input: { projectId: string; parentId: string; name: string }): Promise<NeonBranch> {
+    const response = await this.http.post<{ branch: NeonBranch }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches`,
+      {
+        branch: { name: input.name, parent_id: input.parentId },
+        endpoints: [{ type: 'read_write' }],
+      },
+    );
+    return response.branch;
+  }
+
+  /**
+   * Creates a backup: a branch from `parentId` as of now, with no compute
+   * (Neon creates none when `endpoints` is omitted), so it costs storage but
+   * no compute time. Neon restores a branch from another branch's head with
+   * POST projects/{id}/branches/{branch_id}/restore { source_branch_id,
+   * preserve_under_name } (required while the target has children).
+   */
+  async createBackupBranch(input: { projectId: string; parentId: string; name: string }): Promise<NeonBranch> {
+    const response = await this.http.post<{ branch: NeonBranch }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches`,
+      { branch: { name: input.name, parent_id: input.parentId } },
+    );
+    return response.branch;
+  }
+
+  /**
+   * Deletes a branch permanently; one already gone (404) counts as deleted.
+   * Neon refuses the default branch, a protected branch and a branch with children.
+   */
+  async deleteBranch(projectId: string, branchId: string): Promise<void> {
+    await this.http.delete(
+      `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
+      { nullOn: [404] },
+    );
+  }
+
+  /**
+   * Restores `branchId` to the head of `sourceBranchId`. The branch keeps its
+   * id, name and compute (connection strings do not change); its state before
+   * the restore is kept as a new branch `preserveUnderName`, which also takes
+   * over the branch's children. Neon requires that name when the branch has
+   * children. Returns the restored branch and the operations to wait for.
+   */
+  async restoreBranch(input: {
+    projectId: string;
+    branchId: string;
+    sourceBranchId: string;
+    preserveUnderName: string;
+  }): Promise<{ branch: NeonBranch; operations: NeonOperation[] }> {
+    const response = await this.http.post<{ branch: NeonBranch; operations?: NeonOperation[] }>(
+      `projects/${encodeURIComponent(input.projectId)}/branches/${encodeURIComponent(input.branchId)}/restore`,
+      { source_branch_id: input.sourceBranchId, preserve_under_name: input.preserveUnderName },
+    );
+    return { branch: response.branch, operations: response.operations ?? [] };
+  }
+
+  async getOperation(projectId: string, operationId: string): Promise<NeonOperation> {
+    const response = await this.http.get<{ operation: NeonOperation }>(
+      `projects/${encodeURIComponent(projectId)}/operations/${encodeURIComponent(operationId)}`,
+    );
+    return response.operation;
   }
 
   async listDatabases(projectId: string, branchId: string): Promise<NeonDatabase[]> {
@@ -205,6 +324,16 @@ export async function neonClient(): Promise<{ client: NeonClient; credentials: N
     });
   }
   return { client: new NeonClient(credentials.apiKey), credentials };
+}
+
+/**
+ * True when a branch create failed on the plan's branch allowance: Neon
+ * answers 422 BRANCHES_LIMIT_EXCEEDED ("branches limit exceeded"). A 429 is a
+ * rate limit (transient), not the allowance.
+ */
+export function isBranchLimitError(error: unknown): error is VibeError {
+  if (!(error instanceof VibeError) || error.status === 429) return false;
+  return /limit|quota/i.test(`${error.reason ?? ''} ${error.message}`);
 }
 
 /** Human label for a region id. */

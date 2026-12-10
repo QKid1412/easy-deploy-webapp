@@ -13,9 +13,9 @@
  *    data, business logic) is advice, never an automatic change.
  */
 import { dirname, join } from 'node:path';
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import type { VibeConfig } from '../config/schema.js';
-import { pathExists, readText, writeText } from '../utils/fs.js';
+import { readText, writeText } from '../utils/fs.js';
 import {
   addAnalytics,
   inspectAnalytics,
@@ -27,6 +27,8 @@ import {
 } from '../analytics/vercel-analytics.js';
 import { ProjectFiles } from './project-files.js';
 import {
+  astroRoutes,
+  collectSeo,
   detectFramework,
   llmsTxt,
   nextAppRoutes,
@@ -74,10 +76,12 @@ export async function planFix(id: string, context: FixContext): Promise<FixPlan 
   const typescript = files.has('tsconfig.json');
   const rel = (path: string) => (context.webRoot ? `${context.webRoot.replace(/\/$/, '')}/${path}` : path);
   const create = async (path: string, content: string): Promise<FileChange[]> =>
-    (await pathExists(join(context.projectRoot, path))) ? [] : [{ path, kind: 'create', after: content }];
+    (await entryExists(join(context.projectRoot, path))) ? [] : [{ path, kind: 'create', after: content }];
 
   switch (id) {
     case 'seo.robots': {
+      // Any existing robots (robots.txt, a route handler, a package) wins.
+      if ((await collectSeo(files, framework)).robots) return null;
       const disallow = privateRoutes(files);
       const content = framework === 'next-app' ? nextRobotsFile(typescript, disallow) : robotsTxt(disallow, context.siteUrl);
       const changes = await create(rel(paths.robots), content);
@@ -91,18 +95,19 @@ export async function planFix(id: string, context: FixContext): Promise<FixPlan 
       };
     }
     case 'seo.sitemap': {
+      if ((await collectSeo(files, framework)).sitemap) return null;
       if (framework === 'next-app') {
         const changes = await create(rel(paths.sitemap), nextSitemapFile(typescript, nextAppRoutes(files)));
         return changes.length === 0 ? null : { id, title: `Create ${rel(paths.sitemap)}`, why: 'Lists your public pages for search engines (dynamic pages can be added to it).', changes };
       }
       if (!context.siteUrl) return null; // A static sitemap needs absolute URLs.
-      const changes = await create(rel(paths.sitemap), sitemapXml(context.siteUrl, staticRoutes(files)));
+      const changes = await create(rel(paths.sitemap), sitemapXml(context.siteUrl, framework === 'astro' ? astroRoutes(files) : staticRoutes(files)));
       return changes.length === 0 ? null : { id, title: `Create ${rel(paths.sitemap)}`, why: 'Lists your public pages for search engines.', changes };
     }
     case 'seo.llms': {
       const readme = (await readText(join(context.projectRoot, 'README.md'))) ?? (await readText(join(webDir, 'README.md')));
       const name = files.packageJson?.name ?? context.config?.projectName ?? 'My app';
-      const routes = framework === 'next-app' ? nextAppRoutes(files) : staticRoutes(files);
+      const routes = framework === 'next-app' ? nextAppRoutes(files) : framework === 'astro' ? astroRoutes(files) : staticRoutes(files);
       const changes = await create(rel(paths.llms), llmsTxt(name, files.packageJson?.description, readmeIntro(readme), context.siteUrl, routes));
       return changes.length === 0 ? null : { id, title: `Create ${rel(paths.llms)}`, why: 'A plain summary of the product for AI assistants. Review it - it is drafted from your README.', changes };
     }
@@ -144,6 +149,20 @@ export interface ApplyResult {
   skipped: Array<{ path: string; reason: string }>;
 }
 
+/**
+ * True for anything at `target`, including a symlink whose target is missing
+ * (pathExists follows links and would call a dangling one absent - and
+ * writing would then go through it).
+ */
+async function entryExists(target: string): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Writes a planned fix. Re-checks that a file to create still does not exist. */
 export async function applyFix(plan: FixPlan, context: FixContext, installer?: PackageInstaller): Promise<ApplyResult> {
   if (plan.id === 'analytics.vercel') {
@@ -157,7 +176,7 @@ export async function applyFix(plan: FixPlan, context: FixContext, installer?: P
   const result: ApplyResult = { applied: [], skipped: [] };
   for (const change of plan.changes) {
     const target = join(context.projectRoot, change.path);
-    if (change.kind === 'create' && (await pathExists(target))) {
+    if (change.kind === 'create' && (await entryExists(target))) {
       result.skipped.push({ path: change.path, reason: 'it already exists - left untouched' });
       continue;
     }

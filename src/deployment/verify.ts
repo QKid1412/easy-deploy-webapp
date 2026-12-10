@@ -7,6 +7,8 @@
  * live and the user is better served by an accurate message than by a
  * surprise mutation.
  */
+import type { VibeConfig } from '../config/schema.js';
+
 export interface VerificationResult {
   url: string;
   reachable: boolean;
@@ -15,6 +17,20 @@ export interface VerificationResult {
   message: string;
   /** Parsed JSON body when the health endpoint returned one. */
   body?: unknown;
+}
+
+export interface VerifyOptions {
+  /**
+   * Any answer below 500 means the server is up. For an API with no known
+   * health route, where "/" may well be a 404.
+   */
+  anyResponse?: boolean;
+}
+
+/** How to probe the Render backend: its health path, else any answer from "/". */
+export function backendProbe(config: VibeConfig): { path: string; options: VerifyOptions } {
+  const path = config.backend?.render.healthCheckPath;
+  return path ? { path, options: {} } : { path: '/', options: { anyResponse: true } };
 }
 
 const PROBE_TIMEOUT = 15_000;
@@ -43,6 +59,7 @@ async function probe(url: string): Promise<Response> {
 export async function verifyDeployment(
   baseUrl: string,
   healthCheckPath = '/api/health',
+  options: VerifyOptions = {},
 ): Promise<VerificationResult> {
   const started = Date.now();
   const base = baseUrl.replace(/\/$/, '');
@@ -57,7 +74,7 @@ export async function verifyDeployment(
         const response = await probe(target);
         lastStatus = response.status;
 
-        if (response.ok) {
+        if (response.ok || (options.anyResponse && response.status < 500)) {
           let body: unknown;
           const contentType = response.headers.get('content-type') ?? '';
           if (contentType.includes('application/json')) {

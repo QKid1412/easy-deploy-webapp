@@ -18,14 +18,15 @@ import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
 import { openUrl } from '../core/browser.js';
-import { updateGlobalConfig } from '../config/global.js';
 import { listConfiguredProviders, readIndex } from '../credentials/manager.js';
+import { isUsingFallbackStore } from '../credentials/store.js';
+import { printFallbackStoreNotice } from '../cli/commands/setup.js';
+import { recordConnected } from '../cli/commands/credentials.js';
 import type { ProviderId } from '../credentials/types.js';
 import { allProviders, getProvider } from '../providers/registry.js';
 import { CancelledError } from '../utils/errors.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { explainError } from '../guide/friendly-errors.js';
-import { VERSION } from '../cli/version.js';
 import { blank, done, renderFriendlyError, rule, say, todo } from './shared.js';
 
 /** The order accounts are set up in: code, hosting, then the extras. */
@@ -104,15 +105,30 @@ function explainWhatItIs(id: ProviderId): void {
   blank();
 }
 
-function explainWhatWeDo(id: ProviderId): void {
+async function explainWhatWeDo(id: ProviderId): Promise<void> {
   const guide = PROVIDER_GUIDES[id];
   blank();
   say(colors.bold(`With your ${guide.name} connection, I'll automatically:`));
   for (const item of guide.automates) say(`  • ${item}`);
   blank();
-  say(colors.dim("Your key is kept in this computer's secure password store,"));
+  say(
+    colors.dim(
+      (await isUsingFallbackStore())
+        ? 'Your key is kept in an encrypted file in your home folder (this computer has no password store),'
+        : "Your key is kept in this computer's secure password store,",
+    ),
+  );
   say(colors.dim('never in your project, and never shown on screen.'));
   blank();
+}
+
+let storageNoticeShown = false;
+
+/** The "no OS keychain" warning `vibe-deploy setup` prints, shown once before the first key is asked for. */
+async function showStorageNoticeOnce(): Promise<void> {
+  if (storageNoticeShown) return;
+  storageNoticeShown = true;
+  await printFallbackStoreNotice();
 }
 
 /** "Where do I get it?" - click-by-click, with the page opened for them. */
@@ -229,7 +245,7 @@ export async function connectProvider(id: ProviderId, options: ConnectOptions = 
     });
 
     if (how === 'what') {
-      explainWhatWeDo(id);
+      await explainWhatWeDo(id);
       continue;
     }
     if (how === 'back') return 'back';
@@ -237,6 +253,7 @@ export async function connectProvider(id: ProviderId, options: ConnectOptions = 
     break;
   }
 
+  await showStorageNoticeOnce();
   return authenticateWithRetry(id, options);
 }
 
@@ -302,6 +319,8 @@ export async function runAccountSetup(options: AccountSetupOptions = {}): Promis
     }
   }
 
+  if (targets.length > 0) await showStorageNoticeOnce();
+
   // Outcome per step; "← Back" revisits the previous step and overwrites it.
   const outcomes = new Map<ProviderId, 'connected' | 'skipped'>();
 
@@ -322,14 +341,7 @@ export async function runAccountSetup(options: AccountSetupOptions = {}): Promis
   const connected = targets.filter((id) => outcomes.get(id) === 'connected');
   const skipped = targets.filter((id) => outcomes.get(id) !== 'connected');
 
-  if (connected.length > 0) {
-    await updateGlobalConfig((config) => {
-      config.setupCompletedAt = config.setupCompletedAt ?? new Date().toISOString();
-      config.cliVersion = VERSION;
-      config.defaults.services = [...new Set([...config.defaults.services, ...connected])];
-      return config;
-    });
-  }
+  await recordConnected(connected);
 
   const after = await renderChecklist();
   const complete = all.every((id) => after.has(id));

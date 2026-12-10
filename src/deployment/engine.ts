@@ -7,7 +7,8 @@
  *   check (config, privacy gate, credentials)
  *   -> provision each enabled provider, in registry order
  *   -> environment (one manifest per deployed app, backend first)
- *   -> migrations -> deploy (backend, then website) -> verify
+ *   -> migrations (a Neon backup branch first, when files are pending)
+ *   -> deploy (backend, then website) -> verify
  *
  * Failures are reported with the provider's own message plus a fix, and the
  * engine records every resource id it creates as it goes, so a retry reuses
@@ -26,17 +27,32 @@ import type { ProviderId } from '../credentials/types.js';
 import { writeText } from '../utils/fs.js';
 import { VibeError, errorMessage } from '../utils/errors.js';
 import { mask } from '../utils/mask.js';
-import { EnvManifest, type EnvVarSpec } from '../environment/manifest.js';
+import { EnvManifest, valueFor, type EnvVarSpec } from '../environment/manifest.js';
 import { backendHost, enabledProviders, webHost } from '../providers/registry.js';
 import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
-import { runMigrations } from '../migrations/drizzle.js';
+import { readAppliedFromDatabase, type AppliedReader } from '../migrations/drizzle.js';
+import { readPrismaAppliedFromDatabase, type PrismaAppliedReader } from '../migrations/prisma.js';
+import type { MigrationRunner } from '../migrations/common.js';
+import { ormTitle, runOrmMigrations } from '../migrations/orm.js';
+import { inGitHubActions } from '../ci/runner.js';
+import { warnIfCiBundleStale } from '../ci/bundle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
-import { runsMigrations, validateConsistency, type VibeConfig } from '../config/schema.js';
+import { backupBeforeMigrating } from '../providers/neon/backup.js';
+import { standardPostgresUrl } from '../providers/neon/url.js';
+import {
+  migratesPreviewBranch,
+  migrationBackups,
+  neonPreviewBranch,
+  runsMigrations,
+  validateConsistency,
+  type AppTarget,
+  type VibeConfig,
+} from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
-import { readState, updateState, type ProjectState } from './state.js';
-import { verifyDeployment } from './verify.js';
+import { readState, updateState, type NeonBackupState, type ProjectState } from './state.js';
+import { backendProbe, verifyDeployment } from './verify.js';
 
 /** Coarse pipeline stages, as reported to `onProgress`. */
 export type DeployStepId =
@@ -63,10 +79,14 @@ export interface DeployOptions {
   provisionOnly?: boolean;
   /** Receives a coarse event as each pipeline stage starts and ends. */
   onProgress?: (event: ProgressEvent) => void;
-  /** Replaces the Drizzle migration runner (tests). */
-  migrate?: typeof runMigrations;
+  /** Replaces the Drizzle / Prisma migration runner (tests). */
+  migrate?: MigrationRunner;
   /** Replaces the post-deploy health check (tests). */
   verify?: typeof verifyDeployment;
+  /** Replaces the database read of applied Drizzle migrations (tests). */
+  readApplied?: AppliedReader;
+  /** Replaces the database read of applied Prisma migrations (tests). */
+  readPrismaApplied?: PrismaAppliedReader;
 }
 
 export interface DeployResult {
@@ -233,6 +253,8 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
   try {
     const result = await runStages(options, config, context, tracker);
     await tracker.succeed();
+    // This deploy may have changed a value GitHub Actions holds a copy of.
+    if (!options.dryRun) await warnIfCiBundleStale(config, context.state);
     return result;
   } catch (error) {
     await tracker.fail(error);
@@ -249,6 +271,8 @@ async function runStages(
   ui.banner(`Deploying ${config.projectName}`);
 
   // --- Check: configuration -----------------------------------------------
+  // Recorded from the start, so a failed check never edits the previous attempt.
+  await tracker.begin();
   tracker.start('check');
   const issues = validateConsistency(config);
   if (issues.length > 0) {
@@ -293,7 +317,7 @@ async function runStages(
     const unset = config.secrets.filter((secret) => !secret.optional && !stored.has(secret.key));
     if (unset.length > 0) {
       plan.warnings.unshift(
-        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: vibe-deploy secrets set <KEY>`,
+        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: ${unset.map((secret) => `vibe-deploy secrets set ${secret.key}`).join(', then ')}`,
       );
     }
     if (missing.length > 0) {
@@ -317,7 +341,6 @@ async function runStages(
     });
   }
   logger.success('Credentials validated');
-  await tracker.begin();
   await tracker.done('check');
 
   // --- Provision each provider --------------------------------------------
@@ -393,48 +416,83 @@ async function runStages(
     });
   }
 
-  for (const manifest of [webManifest, backendManifest]) {
-    for (const spec of manifest?.entries() ?? []) context.environment.set(spec.key, spec.value);
-  }
+  // What this deploy's apps see: the backend (one environment) its production
+  // values, the website the values for the target being deployed.
+  for (const spec of backendManifest?.entries() ?? []) context.environment.set(spec.key, spec.value);
+  for (const spec of webManifest?.entries() ?? []) context.environment.set(spec.key, valueFor(spec, options.target));
   await tracker.done('environment', `${pushedTotal} settings`);
 
   // --- Migrations ---------------------------------------------------------
   let migrationStatus: string | undefined;
+  /** The step tracker's detail: the status, plus the backup branch when one was made. */
+  let migrationDetail: string | undefined;
 
   if (runsMigrations(config)) {
-    logger.section('Drizzle');
+    logger.section(ormTitle(config));
     tracker.start('migrations');
     const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
-    const databaseUrl = context.environment.get(names.direct) ?? context.environment.get(names.pooled);
+    // A preview deploy migrates the preview branch, never production.
+    const preview = migratesPreviewBranch(config, options.target);
+    // The website's copy, else the backend's as a plain postgresql:// URL
+    // (database.neon.urlScheme may have given the backend a driver scheme).
+    const production = (key: string) => {
+      const value = webManifest?.get(key)?.value ?? backendManifest?.get(key)?.value;
+      return value === undefined ? undefined : standardPostgresUrl(value);
+    };
+    const databaseUrl = preview
+      ? previewDatabaseUrl(webManifest, names)
+      : production(names.direct) ?? production(names.pooled);
 
     if (!databaseUrl) {
       logger.warn('No DATABASE_URL available - skipping migrations.');
       migrationStatus = 'skipped';
     } else {
-      const result = await (options.migrate ?? runMigrations)({
+      if (preview) logger.info(`Migrating the preview database (Neon branch "${neonPreviewBranch(config)}")`);
+      const database = preview ? 'preview' : 'production';
+      const ciDeploys = Boolean(context.state.ci?.secretName);
+      // A Neon copy of the branch about to change, taken only when files are pending.
+      const taken: { backup?: NeonBackupState } = {};
+      const beforeApply = migrationBackups(config)
+        ? async (pending: string[], applied?: string[]) => {
+            taken.backup = await backupBeforeMigrating(context, { database, migrations: pending, appliedBefore: applied });
+          }
+        : undefined;
+      // A CI run starts with no state: the database says what is applied.
+      // When CI also deploys production, this computer's record misses what
+      // CI applied, so the production database is asked here too.
+      const readDatabase = inGitHubActions() || (ciDeploys && !preview);
+      const result = await (options.migrate ?? runOrmMigrations)({
         projectRoot: options.projectRoot,
         config,
         databaseUrl,
+        database,
         dryRun: false,
         assumeYes: options.assumeYes,
         force: options.force,
-        previous: context.state.migrations,
+        previous: preview ? context.state.neon?.previewMigrations : context.state.migrations,
+        beforeApply,
+        readApplied: options.readApplied ?? (readDatabase ? readAppliedFromDatabase : undefined),
+        readPrismaApplied: options.readPrismaApplied ?? (readDatabase ? readPrismaAppliedFromDatabase : undefined),
+        databaseFirst: ciDeploys && !preview,
       });
 
       migrationStatus = result.status;
+      if (taken.backup) migrationDetail = `${result.status}, backup ${taken.backup.name}`;
 
       if (result.status === 'applied') {
         logger.success('Migration completed');
+        const applied = {
+          lastAppliedHash: result.hash,
+          lastAppliedAt: new Date().toISOString(),
+          appliedFiles: result.appliedFiles,
+        };
         await context.saveState((state) => {
-          state.migrations = {
-            lastAppliedHash: result.hash,
-            lastAppliedAt: new Date().toISOString(),
-            appliedFiles: result.appliedFiles,
-          };
+          if (preview) state.neon = { ...state.neon, previewMigrations: applied };
+          else state.migrations = applied;
         });
       } else if (result.status === 'declined') {
         throw new VibeError('Deployment stopped before the database was modified', {
-          provider: 'drizzle',
+          provider: config.services.orm === 'prisma' ? 'prisma' : 'drizzle',
           reason: result.message,
           fix: [
             'Review the destructive statements listed above.',
@@ -446,7 +504,7 @@ async function runStages(
         logger.skipped(result.message ?? `Migrations ${result.status}`);
       }
     }
-    await tracker.done('migrations', migrationStatus, migrationStatus !== 'applied');
+    await tracker.done('migrations', migrationDetail ?? migrationStatus, migrationStatus !== 'applied');
   }
 
   if (options.provisionOnly) {
@@ -496,6 +554,9 @@ async function runStages(
   await context.saveState((state) => {
     state.lastDeployAt = new Date().toISOString();
     state.lastDeployTarget = options.target;
+    // Production moved forward again (the website deploy promoted itself if it had to).
+    // (Set to undefined, not deleted: saveState merges into the file with Object.assign.)
+    if (options.target === 'production') state.lastRollback = undefined;
   });
   const mainUrl = (webUrl ?? backendUrl) as string;
   await tracker.done('deploy', mainUrl);
@@ -514,9 +575,12 @@ async function runStages(
   const check = options.verify ?? verifyDeployment;
   let healthy = true;
   if (backendUrl) {
-    const health = await check(backendUrl, config.backend?.render.healthCheckPath ?? '/');
+    const probe = backendProbe(config);
+    const health = await check(backendUrl, probe.path, probe.options);
     healthy &&= health.reachable;
-    if (health.reachable) logger.success(`Backend verified (${health.status} in ${health.durationMs}ms)`);
+    if (health.reachable) {
+      logger.success(probe.options.anyResponse ? `Backend is answering (${health.durationMs}ms)` : `Backend verified (${health.status} in ${health.durationMs}ms)`);
+    }
     else logger.warn(`Could not verify the backend: ${health.message}`);
   }
   if (webUrl) {
@@ -608,8 +672,16 @@ export function buildManifest(
   // A variable that names no app goes to the website - or, when there is no
   // website (a backend-only project), to the backend, so it is never dropped.
   const fallback = context.config.deployment.provider === 'none' ? 'backend' : 'web';
+  // A provider block can name the app that uses it (payments.stripe.app...).
+  const configured: Record<string, AppTarget | undefined> = {
+    stripe: context.config.payments?.stripe.app,
+    'cloudflare-r2': context.config.storage?.r2.app,
+    resend: context.config.email?.resend.app,
+  };
   const routed = (spec: EnvVarSpec) => {
-    const target = spec.app ?? fallback;
+    let target = spec.app ?? configured[spec.source] ?? fallback;
+    // A browser value (the Stripe publishable key) still reaches a website.
+    if (target === 'backend' && fallback === 'web' && /^NEXT_PUBLIC_/.test(spec.key)) target = 'both';
     return target === 'both' || target === app;
   };
   manifest.addMany(contributed.filter(routed));
@@ -645,6 +717,27 @@ function validateManifest(manifest: EnvManifest, label: string, quiet = false): 
     });
   }
   if (!quiet) logger.success(`${manifest.size()} ${label} setting(s) validated`);
+}
+
+/**
+ * The preview branch's URL for migrations (direct, else pooled). Stops the
+ * deploy rather than fall back to production's.
+ */
+function previewDatabaseUrl(manifest: EnvManifest | null, names: { pooled: string; direct: string }): string {
+  const spec = manifest?.get(names.direct) ?? manifest?.get(names.pooled);
+  const url = spec?.valueByTarget?.preview;
+  if (!spec || !url || url === spec.value) {
+    throw new VibeError('The preview database is not available', {
+      provider: 'neon',
+      reason: `A preview deploy migrates the Neon preview branch, but ${names.direct} / ${names.pooled} has no preview value for the website.`,
+      fix: [
+        'Re-run: vibe-deploy deploy --preview',
+        'Or set database.neon.previewBranch to false in vibe.config.ts to migrate production on every deploy.',
+      ],
+      changesMade: true,
+    });
+  }
+  return url;
 }
 
 /** Attaches the failing provider's name to an error without losing its fix. */

@@ -6,7 +6,7 @@
  * suppress human output without each call site caring.
  */
 import pc from 'picocolors';
-import { mask } from '../utils/mask.js';
+import { mask, maskDeep } from '../utils/mask.js';
 
 export type LogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug';
 
@@ -203,7 +203,8 @@ class Logger {
 
   /** Emits raw JSON for --json mode, bypassing level filtering. */
   json(value: unknown): void {
-    const text = JSON.stringify(value, null, 2);
+    // Provider error text can echo a credential; JSON output is masked like every other line.
+    const text = JSON.stringify(maskDeep(value), null, 2);
     if (this.sink) {
       this.sink(text, 'stdout');
       return;

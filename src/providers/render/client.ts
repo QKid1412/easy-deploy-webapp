@@ -50,7 +50,9 @@ export type RenderDeployStatus =
 export interface RenderDeploy {
   id: string;
   status?: RenderDeployStatus;
-  commit?: { id?: string; message?: string };
+  commit?: { id?: string; message?: string; createdAt?: string };
+  /** What started it: new_commit, manual, api, rollback, ... */
+  trigger?: string;
   createdAt?: string;
   finishedAt?: string;
 }
@@ -207,6 +209,23 @@ export class RenderClient {
       { query: { limit: 1 } },
     );
     return page?.[0]?.deploy ?? null;
+  }
+
+  /** The service's most recent deploys, newest first. */
+  async listDeploys(serviceId: string, limit = 20): Promise<RenderDeploy[]> {
+    const page = await this.http.get<Array<{ deploy: RenderDeploy }>>(
+      `services/${encodeURIComponent(serviceId)}/deploys`,
+      { query: { limit } },
+    );
+    return (page ?? []).map((item) => item.deploy).filter((deploy) => deploy?.id);
+  }
+
+  /**
+   * Redeploys the build of an earlier deploy (POST /services/{id}/rollback).
+   * Through the API this does not turn auto-deploy off.
+   */
+  async rollback(serviceId: string, deployId: string): Promise<RenderDeploy> {
+    return this.http.post<RenderDeploy>(`services/${encodeURIComponent(serviceId)}/rollback`, { deployId });
   }
 }
 

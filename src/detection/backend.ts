@@ -15,6 +15,23 @@
  */
 import { join } from 'node:path';
 import { listDir, pathExists, readText } from '../utils/fs.js';
+import {
+  environmentReads,
+  envTemplateNames,
+  findHealthRoute,
+  missingDriverMessage,
+  parsePythonPackages,
+  parseSettings,
+  planPythonInstall,
+  pythonSources,
+  sqlalchemyUrlScheme,
+  usesAsyncEngine,
+  type EnvRead,
+  type PostgresDriver,
+  type PythonSetting,
+} from './python.js';
+
+export { parsePythonPackages };
 
 export type BackendRuntime = 'python' | 'docker';
 
@@ -35,6 +52,22 @@ export interface DetectedBackend {
   evidence: string[];
   /** Lower-cased Python package names, for requirement analysis. */
   pythonPackages: string[];
+  /** The route Render should probe; undefined when none was found for sure (Render then checks the port). */
+  healthCheckPath?: string;
+  /** PostgreSQL drivers the build installs. */
+  postgresDrivers?: PostgresDriver[];
+  /** The requirements file (or extra) installed to get a PostgreSQL driver. */
+  requirementsFile?: string;
+  /** The SQLAlchemy URL scheme for that driver, e.g. "postgresql+psycopg". */
+  databaseUrlScheme?: string;
+  /** Problems the first deploy would hit, in plain words. */
+  notes?: string[];
+  /** pydantic-settings fields. */
+  settings?: PythonSetting[];
+  /** os.environ / os.getenv reads. */
+  envReads?: EnvRead[];
+  /** Names in the backend's .env.example. */
+  envTemplate?: string[];
 }
 
 /** Where a backend usually lives next to a website. */
@@ -52,28 +85,6 @@ const COMPOSE_FILES = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml
 
 function rel(dir: string, file: string): string {
   return dir ? `${dir}/${file}` : file;
-}
-
-/**
- * Extracts package names from requirements.txt / pyproject.toml / Pipfile /
- * setup.py text. Deliberately forgiving: a missed package only costs a
- * suggestion, never a wrong deploy.
- */
-export function parsePythonPackages(text: string): string[] {
-  const names = new Set<string>();
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*$/, '').trim();
-    if (!line || line.startsWith('-') || line.startsWith('[')) continue;
-    // requirements.txt: "fastapi[standard]>=0.110"; Pipfile: fastapi = "*";
-    // pyproject: "fastapi>=0.110", (inside a dependencies array)
-    const match = line.match(/^["']?([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:[<>=!~;,"'\s]|$)/);
-    if (match) names.add(match[1].toLowerCase().replace(/_/g, '-'));
-  }
-  // setup.py install_requires=["flask", ...] and pyproject inline arrays
-  for (const match of text.matchAll(/["']([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:[<>=!~][^"']*)?["']/g)) {
-    names.add(match[1].toLowerCase().replace(/_/g, '-'));
-  }
-  return [...names];
 }
 
 async function firstExisting(dir: string, candidates: string[]): Promise<string | null> {
@@ -107,15 +118,40 @@ async function findDjangoProject(dir: string): Promise<string | null> {
   return null;
 }
 
-function installCommand(manifest: string, packages: string[], extras: string[]): string {
+function installCommand(base: string, packages: string[], extras: string[]): string {
   const missing = extras.filter((name) => !packages.includes(name));
-  const base =
-    manifest === 'requirements.txt'
-      ? 'pip install -r requirements.txt'
-      : manifest === 'Pipfile'
-        ? 'pip install pipenv && pipenv install --system --deploy'
-        : 'pip install .';
   return missing.length > 0 ? `${base} && pip install ${missing.join(' ')}` : base;
+}
+
+/**
+ * What the code says beyond the framework: health route, database driver and
+ * URL scheme, settings. `checkDriver` is false for Docker, whose Dockerfile
+ * decides what is installed.
+ */
+async function inspectCode(
+  full: string,
+  backend: DetectedBackend,
+  manifest: string | null,
+  checkDriver: boolean,
+): Promise<{ installBase: string; installed: string[] }> {
+  const sources = await pythonSources(full);
+  const install = await planPythonInstall(full, manifest, backend.pythonPackages);
+  const health = findHealthRoute(sources);
+  const scheme = sqlalchemyUrlScheme(install.packages, install.drivers, usesAsyncEngine(sources));
+
+  backend.healthCheckPath = health.path ?? (health.root ? '/' : undefined);
+  backend.postgresDrivers = install.drivers;
+  backend.requirementsFile = install.requirementsFile;
+  backend.databaseUrlScheme = scheme.scheme;
+  backend.notes = [
+    ...(checkDriver && install.missingDriver ? [missingDriverMessage(manifest ?? undefined)] : []),
+    ...(scheme.note ? [scheme.note] : []),
+  ];
+  backend.settings = parseSettings(sources);
+  backend.envReads = environmentReads(sources);
+  backend.envTemplate = await envTemplateNames(full);
+  if (install.requirementsFile) backend.evidence.push(rel(backend.rootDirectory, install.requirementsFile.replace(/ .*$/, '')));
+  return { installBase: install.base, installed: install.packages };
 }
 
 /** Inspects one directory for a Python app. */
@@ -138,7 +174,9 @@ async function detectPython(projectRoot: string, dir: string): Promise<DetectedB
     pythonPackages: packages,
     startCommand: null,
   };
-  const install = (extras: string[]) => (manifest ? installCommand(manifest, packages, extras) : `pip install ${extras.join(' ')}`);
+  const { installBase, installed } = await inspectCode(full, backend, manifest, true);
+  const install = (extras: string[]) =>
+    manifest ? installCommand(installBase, installed, extras) : `pip install ${extras.join(' ')}`;
 
   if (has('django') || hasManage) {
     const project = await findDjangoProject(full);
@@ -173,7 +211,7 @@ async function detectDocker(projectRoot: string, dir: string): Promise<DetectedB
   const manifest = await firstExisting(full, PYTHON_MANIFESTS);
   const packages = manifest ? parsePythonPackages((await readText(join(full, manifest))) ?? '') : [];
 
-  return {
+  const backend: DetectedBackend = {
     runtime: 'docker',
     rootDirectory: dir,
     label: 'Docker',
@@ -183,13 +221,16 @@ async function detectDocker(projectRoot: string, dir: string): Promise<DetectedB
     evidence: [rel(dir, dockerfile), ...(compose ? [rel(dir, compose)] : [])],
     pythonPackages: packages,
   };
+  // Python inside the container: the routes, URL scheme and settings still apply.
+  if (manifest || (await pathExists(join(full, 'manage.py')))) await inspectCode(full, backend, manifest, false);
+  return backend;
 }
 
 /**
  * A Dockerfile wins over a bare Python manifest in the same folder: whoever
  * wrote it already decided exactly how the app is built and started.
  */
-async function detectIn(projectRoot: string, dir: string): Promise<DetectedBackend | null> {
+export async function detectIn(projectRoot: string, dir: string): Promise<DetectedBackend | null> {
   const docker = await detectDocker(projectRoot, dir);
   if (docker) {
     const python = await detectPython(projectRoot, dir);

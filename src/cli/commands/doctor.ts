@@ -1,5 +1,6 @@
 /**
- * `vibe-deploy doctor` - diagnose the local environment and every credential.
+ * `vibe-deploy doctor` - diagnose the local toolchain, then test every
+ * connection with the same check `credentials --test` runs.
  *
  * Each failed check prints exactly how to fix it; the exit code is non-zero
  * only when something is actually broken (a provider you have not configured
@@ -10,10 +11,8 @@ import { commandVersion, hasCommand } from '../../utils/exec.js';
 import { isGitInstalled } from '../../utils/git.js';
 import { getBackend, isUsingFallbackStore } from '../../credentials/store.js';
 import { EncryptedFileBackend } from '../../credentials/backends/encrypted-file.js';
-import { listConfiguredProviders } from '../../credentials/manager.js';
-import { allProviders } from '../../providers/registry.js';
 import { isSetupComplete } from '../../config/global.js';
-import { errorMessage } from '../../utils/errors.js';
+import { checkConnections } from '../../credentials/connections.js';
 
 interface CheckResult {
   name: string;
@@ -87,7 +86,11 @@ export async function doctorCommand(options: DoctorOptions = {}): Promise<number
         : undefined,
   });
 
-  if (!(await isSetupComplete())) {
+  // CI (VIBE_DEPLOY_CREDENTIALS): the bundle holds this project's connections
+  // only, and nothing is set up or reconnected on the runner.
+  const readOnly = backend.readOnly === true;
+
+  if (!readOnly && !(await isSetupComplete())) {
     results.push({
       name: 'First-time setup',
       status: 'warn',
@@ -96,45 +99,21 @@ export async function doctorCommand(options: DoctorOptions = {}): Promise<number
     });
   }
 
-  // --- Providers -----------------------------------------------------------
-  const configured = new Set(await listConfiguredProviders());
-
-  for (const provider of allProviders()) {
-    if (!configured.has(provider.id)) {
-      results.push({
-        name: `${provider.title} not configured`,
-        status: 'warn',
-        fix: ['Run: vibe-deploy setup', `Select ${provider.title}.`],
-      });
-      continue;
-    }
-
-    try {
-      const validation = await provider.validate();
-
-      if (validation.ok) {
-        results.push({
-          name: `${provider.title} authenticated${validation.account ? ` (${validation.account})` : ''}`,
-          status: 'ok',
-        });
-        for (const warning of validation.warnings) {
-          results.push({ name: `${provider.title}: ${warning}`, status: 'warn' });
-        }
-      } else {
-        results.push({
-          name: `${provider.title} authentication failed`,
-          status: 'fail',
-          detail: validation.error,
-          fix: validation.fix,
-        });
-      }
-    } catch (error) {
-      results.push({
-        name: `${provider.title} check errored`,
-        status: 'fail',
-        detail: errorMessage(error),
-        fix: ['Run: vibe-deploy setup', `Then reconfigure ${provider.title}.`],
-      });
+  // --- Connections (the same test as `credentials --test`) -----------------
+  for (const check of await checkConnections()) {
+    const reconnect = readOnly
+      ? `On your computer: vibe-deploy credentials --add ${check.id}, then: vibe-deploy ci --refresh`
+      : `Run: vibe-deploy credentials --add ${check.id}`;
+    if (!check.configured) {
+      if (readOnly) continue;
+      results.push({ name: `${check.title} not configured`, status: 'warn', fix: [reconnect] });
+    } else if (check.ok) {
+      results.push({ name: `${check.title} authenticated${check.account ? ` (${check.account})` : ''}`, status: 'ok' });
+      for (const warning of check.warnings) results.push({ name: `${check.title}: ${warning}`, status: 'warn' });
+    } else if (check.thrown !== undefined) {
+      results.push({ name: `${check.title} check errored`, status: 'fail', detail: check.error, fix: [reconnect] });
+    } else {
+      results.push({ name: `${check.title} authentication failed`, status: 'fail', detail: check.error, fix: check.fix });
     }
   }
 

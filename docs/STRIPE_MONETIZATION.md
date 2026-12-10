@@ -1,45 +1,37 @@
 # Payments and Payment Safety
 
-Vibe Deploy already provisions Stripe (products, prices, webhook, keys; see
-[PROVIDERS.md](PROVIDERS.md#stripe)). The marketing check adds a review of
-**how your code uses it**, because most payment bugs are in the app, not in
-Stripe.
+Vibe Deploy provisions Stripe (products, prices, webhook, keys) as described
+in [PROVIDERS.md](PROVIDERS.md#stripe), including the confirmation before
+creating anything in live mode. The Monetization part of
+[marketing-check](MARKETING_READINESS.md) reviews how your code uses it,
+because most payment bugs are in the app, not in Stripe.
 
-## Live mode asks first
+## What is checked
 
-Creating a product or price in **live** mode now asks once per deploy:
+Without Stripe in the config or the code, a single optional "Payments" line
+is shown. Otherwise:
 
-```text
-? Create products and prices in Stripe LIVE mode? Customers will pay real money. (y/N)
-```
+| Check | Weight | Status |
+| --- | --- | --- |
+| Stripe configured | 2 | `[✓]` when `services.payments` is `stripe` and its key is on this computer |
+| Stripe test / live mode | 1 | Test mode is `[!]`: right while building, but customers cannot pay yet |
+| Checkout flow | 2 | `checkout.sessions.create`, `redirectToCheckout`, a Payment Link (`buy.stripe.com`, `paymentLinks`) |
+| Pricing page | 1 | A `pricing` or `plans` route (optional) |
+| Webhook endpoint | 3 | A file with `webhook` in its path that mentions Stripe, `constructEvent` or `checkout.session` |
+| Webhook signature verification | 3 | `constructEvent` (or Python `Webhook.construct_event`) somewhere in the code; else anyone can POST a fake "paid" event |
+| Duplicate webhook events handled | 1 | `event.id`, a processed-events table, `onConflictDoNothing` or `ON CONFLICT`: Stripe retries |
+| Subscription changes synced | 2 | Handles `customer.subscription.updated` / `deleted`, so cancelled users lose access |
+| Billing portal | 1 | `billingPortal.sessions.create`, so customers can cancel and update cards |
+| Entitlement checks | 2 | Access decided from stored subscription state. At best `[?]`: found, but needs review |
+| Prices set on the server | 3 | `[!]` when `amount` / `unit_amount` comes from `body`, `req.body`, `params`...: a visitor can change the price |
+| Payment success confirmed with Stripe | 3 | `[!]` when a `success` page reads `session_id` and grants access without `sessions.retrieve` |
+| Secret key kept on the server | 5 | `[!]` when `STRIPE_SECRET_KEY` is read in a `'use client'` file, a `NEXT_PUBLIC_`/`VITE_` variable holds it, or an `sk_live_`/`sk_test_` key is hard-coded |
 
-Declining skips creation and leaves everything else alone. Reusing existing
-products never asks. Scripts must pass `--yes` (or `--force`). Test mode
-never asks.
+The two webhook-safety rows appear only when a webhook endpoint is found; the
+subscription rows (sync, portal, entitlements) only when subscriptions are
+detected; the last three only when the problem is found.
 
-## What the check looks for
-
-| Check | Why it matters |
-| --- | --- |
-| Stripe configured / mode | Test mode is flagged as "needs attention": right while building, but real customers cannot pay yet |
-| Checkout flow | `checkout.sessions.create` or Payment Links |
-| Pricing page | Visitors need to see what they pay before they click |
-| **Webhook endpoint** | Payments complete asynchronously; without one, the app never hears about them |
-| **Webhook signature** | `constructEvent` must verify every request. Without it anyone can POST a fake "paid" event |
-| Duplicate events | Stripe retries. Handlers should record `event.id` and skip repeats |
-| Subscription sync | Handles `customer.subscription.updated/deleted` so cancelled users lose access |
-| Billing portal | Lets customers cancel and update cards themselves (optional) |
-| Entitlements | Access decided from stored subscription state (reported as "configured, not verified") |
-| **Prices set on the server** | An `amount` / `unit_amount` from the request body means a visitor can change the price |
-| **Secret key in browser code** | `STRIPE_SECRET_KEY` in a client component, or a public-prefixed secret |
-| **Success page trusts the URL** | Granting access because `?session_id=` is present, instead of on the webhook |
-
-The bold checks weigh more in the score. These are heuristics read from your
-source code: they can miss things and flag safe code. Advanced Mode shows the
-file each finding comes from.
-
-## Pricing models
-
-Detected from your code: subscriptions, one-time payments and credits (any
-combination). Advanced Mode shows which. Nothing about your prices is changed
-by the check.
+These are heuristics over your source (including a separate backend folder):
+they can miss things and flag safe code. Advanced Mode shows the file behind
+most findings, and the pricing model detected (subscription, one-time,
+credits). The check never changes prices or code.

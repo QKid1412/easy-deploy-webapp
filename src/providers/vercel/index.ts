@@ -8,7 +8,11 @@
  *    public asset URLs can be configured in the same run
  *  - pushing the merged environment manifest
  */
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { VibeConfig } from '../../config/schema.js';
+import { ensureGitignore } from '../../config/generate.js';
+import { readText, removePath } from '../../utils/fs.js';
 import { getCredentials, saveCredentials } from '../../credentials/manager.js';
 import type { VercelCredentials } from '../../credentials/types.js';
 import { logger } from '../../core/logger.js';
@@ -18,7 +22,7 @@ import { hasCommand, run } from '../../utils/exec.js';
 import { registerSecret } from '../../utils/mask.js';
 import { vercelProjectName } from '../../utils/slug.js';
 import { sleep } from '../../utils/http.js';
-import type { EnvVarSpec, EnvTarget } from '../../environment/manifest.js';
+import { targetGroups, type EnvVarSpec } from '../../environment/manifest.js';
 import type {
   DeploymentContext,
   PlannedAction,
@@ -36,11 +40,14 @@ import {
   type VercelDeployment,
   type VercelDomain,
 } from './client.js';
+import { promoteIfRolledBack } from './rollback.js';
 
 export interface DeployOutcome {
   url: string;
   deploymentId?: string;
   inspectorUrl?: string;
+  /** The one-off deployment URL (https://<project>-<hash>.vercel.app), when known. */
+  deploymentUrl?: string;
 }
 
 class VercelProvider implements Provider {
@@ -273,6 +280,16 @@ class VercelProvider implements Provider {
         kind: 'create',
         title: `Deploy to ${context.target}`,
       },
+      ...(context.target === 'production' && context.state.lastRollback?.website?.pendingPromotion
+        ? [
+            {
+              provider: 'vercel' as const,
+              kind: 'update' as const,
+              title: 'Promote the new deployment to production',
+              detail: 'Production was rolled back, so Vercel does not switch to new deployments by itself.',
+            },
+          ]
+        : []),
     ];
   }
 
@@ -284,8 +301,11 @@ class VercelProvider implements Provider {
     const { client } = await vercelClient();
     const name = vercelProjectName(context.config.projectName);
 
-    const identifier = context.state.vercel?.projectId ?? name;
-    let project = await client.getProject(identifier);
+    const recordedId = context.state.vercel?.projectId;
+    let project = await client.getProject(recordedId ?? name);
+    // A recorded id can vanish (switched team, deleted project): look the name
+    // up before creating, or creating would collide with an existing project.
+    if (!project && recordedId) project = await client.getProject(name);
 
     if (project) {
       logger.success(`Project connected: ${project.name}`);
@@ -434,22 +454,45 @@ class VercelProvider implements Provider {
     const existing = await client.listEnv(projectId).catch(() => []);
     const existingKeys = new Map(existing.map((variable) => [variable.key, variable]));
 
+    // A variable with per-target values (the Neon preview branch) becomes one
+    // Vercel variable per distinct value.
     const payload = specs
       .filter((spec) => spec.targets.length > 0)
-      .map((spec) => ({
-        key: spec.key,
-        value: spec.value,
-        target: spec.targets as EnvTarget[],
-        // Secrets are encrypted at rest by Vercel and are never readable again
-        // through the API; public values stay plain so they can be inspected.
-        type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
-        comment: spec.description,
-      }));
+      .flatMap((spec) =>
+        targetGroups(spec).map((group) => ({
+          key: spec.key,
+          value: group.value,
+          target: group.targets,
+          // Secrets are encrypted at rest. Anyone with access to the project can
+          // still reveal them (dashboard, `vercel env pull`), which the CLI build
+          // path needs; public values stay plain so they can be inspected.
+          type: (spec.sensitive ? 'encrypted' : 'plain') as 'encrypted' | 'plain',
+          comment: spec.description,
+        })),
+      );
+
+    // Vercel refuses a second variable with the same key on an overlapping
+    // target, and upsert only replaces one with the same targets. So when the
+    // split changes (one value for all targets <-> per-target values), the
+    // old variables of that key go first. Branch-specific ones are not ours.
+    const sameTargets = (a: string[], b: string[]) => a.length === b.length && a.every((target) => b.includes(target));
+    const stale = existing.filter((variable) => {
+      if (variable.gitBranch) return false;
+      const targets = Array.isArray(variable.target) ? variable.target : [variable.target];
+      const ours = payload.filter((entry) => entry.key === variable.key);
+      return (
+        ours.length > 0 &&
+        !ours.some((entry) => sameTargets(entry.target, targets)) &&
+        ours.some((entry) => entry.target.some((target) => targets.includes(target)))
+      );
+    });
+    for (const variable of stale) await client.deleteEnv(projectId, variable.id);
 
     await client.upsertEnv(projectId, payload);
 
-    const created = payload.filter((variable) => !existingKeys.has(variable.key)).length;
-    return { pushed: created, unchanged: payload.length - created };
+    const keys = new Set(payload.map((variable) => variable.key));
+    const created = [...keys].filter((key) => !existingKeys.has(key)).length;
+    return { pushed: created, unchanged: keys.size - created };
   }
 
   /**
@@ -470,7 +513,8 @@ class VercelProvider implements Provider {
 
     if (await hasCommand('vercel')) {
       const orgId = await resolveOrgId(client, projectId, context.state.vercel?.teamId ?? credentials.teamId ?? null);
-      return this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId, orgId);
+      const outcome = await this.deployWithCli(context, token, credentials.teamSlug ?? null, projectName, projectId, orgId);
+      return this.afterProductionDeploy(context, client, projectId, outcome);
     }
 
     logger.step('Vercel CLI not found - triggering a Git deployment instead');
@@ -499,12 +543,73 @@ class VercelProvider implements Provider {
     });
 
     const ready = await this.waitForDeployment(client, deployment.id);
-    const url = ready.alias?.[0] ? `https://${ready.alias[0]}` : `https://${ready.url}`;
+    const url =
+      context.target === 'production' && context.deploymentUrl
+        ? context.deploymentUrl
+        : ready.alias?.[0]
+          ? `https://${ready.alias[0]}`
+          : `https://${ready.url}`;
 
-    return { url, deploymentId: ready.id, inspectorUrl: ready.inspectorUrl };
+    return this.afterProductionDeploy(context, client, projectId, {
+      url,
+      deploymentId: ready.id,
+      inspectorUrl: ready.inspectorUrl,
+    });
   }
 
+  /**
+   * After `vibe-deploy rollback` (or a rollback in the dashboard) Vercel no
+   * longer moves production to new deployments by itself, so a production
+   * deploy promotes the deployment it just made. See ./rollback.ts.
+   */
+  private async afterProductionDeploy(
+    context: DeploymentContext,
+    client: VercelClient,
+    projectId: string,
+    outcome: DeployOutcome,
+  ): Promise<DeployOutcome> {
+    if (context.target !== 'production') return outcome;
+    const recorded = Boolean(context.state.lastRollback?.website?.pendingPromotion);
+    let deploymentId = outcome.deploymentId;
+    if (!deploymentId && outcome.deploymentUrl) {
+      const host = new URL(outcome.deploymentUrl).host;
+      deploymentId = (await client.getDeployment(host).catch(() => null))?.id;
+    }
+    if (!deploymentId) {
+      if (recorded) {
+        logger.warn(
+          'The project was rolled back, and the new deployment could not be identified to promote it. ' +
+            'If the site still shows the old version: Vercel dashboard -> Deployments -> the newest one -> Promote.',
+        );
+      }
+      return outcome;
+    }
+    await promoteIfRolledBack(client, projectId, deploymentId, recorded);
+    return { ...outcome, deploymentId };
+  }
+
+  /**
+   * `vercel pull` writes the project's real, decrypted settings into
+   * .vercel/.env.<environment>.local. They are needed only for the build, so
+   * they are git-ignored first and deleted afterwards, whatever happens.
+   */
   private async deployWithCli(
+    context: DeploymentContext,
+    token: string,
+    scope: string | null,
+    projectName: string,
+    projectId: string,
+    orgId: string | null,
+  ): Promise<DeployOutcome> {
+    await ensureGitignore(context.projectRoot).catch(() => []);
+    try {
+      return await this.buildAndDeployWithCli(context, token, scope, projectName, projectId, orgId);
+    } finally {
+      for (const file of await pulledEnvFiles(context.projectRoot)) await removePath(file).catch(() => undefined);
+    }
+  }
+
+  private async buildAndDeployWithCli(
     context: DeploymentContext,
     token: string,
     scope: string | null,
@@ -531,6 +636,9 @@ class VercelProvider implements Provider {
         changesMade: true,
       });
     }
+    // Values set in the Vercel dashboard were never seen by the masker; build
+    // output (shown on failure and kept in the log) must not reveal them.
+    await registerPulledSecrets(cwd);
 
     // 2. Build locally so failures are visible here, not in a web dashboard.
     const build = await run('vercel', ['build', ...(production ? ['--prod'] : []), ...baseArgs], {
@@ -566,8 +674,12 @@ class VercelProvider implements Provider {
       });
     }
 
-    const url = extractDeploymentUrl(deploy.stdout) ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
-    return { url };
+    // The CLI prints the one-off deployment URL. Production keeps the resolved
+    // production address: state, env vars and the health check all use it.
+    const unique = extractDeploymentUrl(deploy.stdout);
+    const url =
+      (context.target === 'production' ? context.deploymentUrl : undefined) ?? unique ?? context.deploymentUrl ?? `https://${projectName}.vercel.app`;
+    return { url, ...(unique ? { deploymentUrl: unique } : {}) };
   }
 
   private async waitForDeployment(
@@ -661,3 +773,25 @@ function tail(text: string, lines: number): string {
 }
 
 export const vercelProvider = new VercelProvider();
+
+/** The settings files `vercel pull` writes (real values, decrypted). */
+async function pulledEnvFiles(cwd: string): Promise<string[]> {
+  const directory = join(cwd, '.vercel');
+  const names = await readdir(directory).catch(() => [] as string[]);
+  return names.filter((name) => /^\.env\..+\.local$/.test(name)).map((name) => join(directory, name));
+}
+
+const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_KEY|_KEY$|DATABASE_URL|_DSN$)/;
+const PUBLIC_NAME = /^(NEXT_PUBLIC_|VITE_|PUBLIC_|NUXT_PUBLIC_|REACT_APP_)/;
+
+/** Registers secret-looking pulled values with the masker (public ones stay readable in logs). */
+async function registerPulledSecrets(cwd: string): Promise<void> {
+  for (const file of await pulledEnvFiles(cwd)) {
+    for (const line of ((await readText(file)) ?? '').split(/\r?\n/)) {
+      const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
+      if (!match || PUBLIC_NAME.test(match[1]) || !SECRET_NAME.test(match[1])) continue;
+      const value = match[2].trim().replace(/^"(.*)"$/, '$1');
+      if (value.length >= 8) registerSecret(value);
+    }
+  }
+}

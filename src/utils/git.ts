@@ -79,7 +79,9 @@ export async function readGitState(cwd: string): Promise<GitState> {
     };
   }
 
-  const branch = await runCapture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd });
+  // symbolic-ref also works before the first commit (rev-parse fails there); it
+  // fails only on a detached HEAD, which has no branch.
+  const branch = await runCapture('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd });
   const headOk = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd });
   const porcelain = (await runCapture('git', ['status', '--porcelain'], { cwd })) ?? '';
   const remoteLines = (await runCapture('git', ['remote', '-v'], { cwd })) ?? '';

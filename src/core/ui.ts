@@ -367,6 +367,8 @@ export async function confirmDangerous(options: {
   force?: boolean;
   /** Exact text the user must type, e.g. "DELETE PRODUCTION DATA". */
   phrase?: string;
+  /** Replaces "This cannot be undone." under the phrase, for an action that can be. */
+  undoNote?: string;
 }): Promise<boolean> {
   if (options.detail) {
     logger.print('');
@@ -386,7 +388,7 @@ export async function confirmDangerous(options: {
     logger.print('');
     logger.print(pc.yellow(`⚠️  ${stripAnsi(options.message)}`));
     logger.print('');
-    logger.print(pc.bold('This cannot be undone.'));
+    logger.print(pc.bold(options.undoNote ?? 'This cannot be undone.'));
     logger.print('');
     logger.print('Type:');
     logger.print('');

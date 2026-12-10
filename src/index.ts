@@ -77,6 +77,7 @@ export {
   type MigrationFinding,
 } from './migrations/safety.js';
 export { detectDrizzle, runMigrations, hashMigrations } from './migrations/drizzle.js';
+export { detectPrisma, runPrismaMigrations } from './migrations/prisma.js';
 
 // Utilities
 export { mask, maskDeep, previewSecret, previewConnectionString, registerSecret } from './utils/mask.js';

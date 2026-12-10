@@ -15,6 +15,8 @@ import type { VibeConfig } from '../config/schema.js';
 import type { ProviderId } from '../credentials/types.js';
 import { PYTHON_DATABASE_PACKAGES } from './backend.js';
 import { detectProject, type DetectionResult } from './detect.js';
+import { isTestFile, requiredSettings, type RequiredSetting } from './python.js';
+import { BUILT_IN_ENV } from './wiring.js';
 
 export type NeedId = 'hosting' | 'database' | 'payments' | 'storage' | 'email' | 'auth' | 'ai';
 
@@ -27,7 +29,7 @@ export interface Need {
 
 export interface Recommendation {
   capability: 'hosting' | 'code' | 'database' | 'orm' | 'payments' | 'storage' | 'email';
-  provider: ProviderId | 'drizzle';
+  provider: ProviderId | 'drizzle' | 'prisma';
   /** Display name, e.g. "Neon PostgreSQL". */
   name: string;
   /** Why it was recommended, in plain words. */
@@ -62,6 +64,8 @@ export interface ProjectAnalysis {
   envVarNames: string[];
   /** Mentioned names no Vibe Deploy provider supplies (e.g. OPENAI_API_KEY). */
   unmanagedEnvVars: string[];
+  /** Backend settings it cannot run safely without (no default, or an unsafe default secret). */
+  requiredSettings: RequiredSetting[];
   apiRoutes: string[];
   /** Service selection to write into vibe.config.ts. */
   services: VibeConfig['services'];
@@ -87,6 +91,35 @@ export const MANAGED_ENV_VARS = new Set([
 
 const PLATFORM_ENV =
   /^(NODE_ENV|VERCEL|VERCEL_[A-Z_]+|NEXT_RUNTIME|NEXT_PHASE|PORT|CI|TZ|HOSTNAME|npm_[a-z_]+|RENDER|RENDER_[A-Z_]+|PYTHONUNBUFFERED|PYTHONPATH|DJANGO_SETTINGS_MODULE|WEB_CONCURRENCY)$/;
+
+/**
+ * Set by a provider, the host or the framework itself: never something the
+ * user has to supply. Includes Vite's built-ins (import.meta.env.DEV...) and
+ * development-only names (VITE_DEV_API_TARGET).
+ */
+export function suppliedAutomatically(name: string): boolean {
+  return (
+    MANAGED_ENV_VARS.has(name) ||
+    PLATFORM_ENV.test(name) ||
+    BUILT_IN_ENV.has(name) ||
+    name.startsWith('NEXT_PUBLIC_VERCEL') ||
+    name.split('_').includes('DEV')
+  );
+}
+
+/**
+ * Backend settings it cannot run safely without (no default, or a secret
+ * whose default is written in the code), minus what the deploy supplies.
+ * `where` is relative to the repository root.
+ */
+export function backendRequiredSettings(detection: DetectionResult): RequiredSetting[] {
+  const backend = detection.backend;
+  if (!backend) return [];
+  const wired = new Set(Object.keys(detection.wiring.backend));
+  return requiredSettings(backend.settings ?? [], backend.envReads ?? [], (name) => wired.has(name) || suppliedAutomatically(name)).map(
+    (setting) => ({ ...setting, where: backend.rootDirectory ? `${backend.rootDirectory}/${setting.where}` : setting.where }),
+  );
+}
 
 const AUTH_LIBRARIES: Record<string, string> = {
   'next-auth': 'NextAuth / Auth.js',
@@ -188,11 +221,15 @@ async function scanSources(projectRoot: string): Promise<SourceScan> {
         const name = normaliseImport(match[1]);
         if (name && !scan.imports.has(name)) scan.imports.set(name, rel);
       }
-      for (const match of text.matchAll(/(?:process\.env\.|import\.meta\.env\.|process\.env\[['"])([A-Z][A-Z0-9_]{2,})/g)) {
-        if (!scan.envNames.has(match[1])) scan.envNames.set(match[1], rel);
-      }
-      // Python: os.environ["X"], os.environ.get("X"), os.getenv("X")
-      for (const match of text.matchAll(/os\.(?:environ(?:\.get)?|getenv)\s*[[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]/g)) {
+      // Tests set variables for themselves; they say nothing about production.
+      const envNames = isTestFile(rel)
+        ? []
+        : [
+            ...text.matchAll(/(?:process\.env\.|import\.meta\.env\.|process\.env\[['"])([A-Z][A-Z0-9_]{2,})/g),
+            // Python: os.environ["X"], os.environ.get("X"), os.getenv("X") - reads, not assignments
+            ...text.matchAll(/os\.(?:environ(?:\.get)?|getenv)\s*[[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"](?!\s*\]\s*=[^=])/g),
+          ];
+      for (const match of envNames) {
         if (!scan.envNames.has(match[1])) scan.envNames.set(match[1], rel);
       }
       for (const [id, pattern] of Object.entries(CODE_PATTERNS)) {
@@ -368,9 +405,9 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   const services: VibeConfig['services'] = {
     github: true,
     database: needs.database.detected ? 'neon' : 'none',
-    // Drizzle is only managed when the project already uses it; otherwise
+    // An ORM is only managed when the project already uses it; otherwise
     // migrations would be skipped anyway.
-    orm: needs.database.detected && has('drizzle') ? 'drizzle' : 'none',
+    orm: needs.database.detected ? detection.suggestion.orm : 'none',
     payments: needs.payments.detected ? 'stripe' : 'none',
     storage: needs.storage.detected ? 'r2' : 'none',
     email: needs.email.detected ? 'resend' : 'none',
@@ -392,8 +429,9 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
   if (services.database === 'neon') {
     recommended.push({ capability: 'database', provider: 'neon', name: 'Neon PostgreSQL', reason: 'Your app stores data' });
   }
-  if (services.orm === 'drizzle') {
-    recommended.push({ capability: 'orm', provider: 'drizzle', name: 'Drizzle', reason: 'Keeps your database up to date safely' });
+  if (services.orm !== 'none') {
+    const name = services.orm === 'prisma' ? 'Prisma' : 'Drizzle';
+    recommended.push({ capability: 'orm', provider: services.orm, name, reason: 'Keeps your database up to date safely' });
   }
   if (services.payments === 'stripe') {
     recommended.push({ capability: 'payments', provider: 'stripe', name: 'Stripe', reason: 'Your app takes payments' });
@@ -419,9 +457,12 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
     optional.push({ name: aiLibs.join(', '), why: 'your AI provider - you manage its keys', managed: false });
   }
 
-  const unmanagedEnvVars = envVarNames.filter(
-    (name) => !MANAGED_ENV_VARS.has(name) && !PLATFORM_ENV.test(name) && !name.startsWith('NEXT_PUBLIC_VERCEL'),
-  );
+  // Settings the deploy connects itself ({{web.url}} / {{backend.url}}) are not the user's to supply.
+  const wired = new Set([...Object.keys(detection.wiring.public), ...Object.keys(detection.wiring.backend)]);
+  const required = backendRequiredSettings(detection);
+  const unmanagedEnvVars = [...new Set([...envVarNames, ...required.map((setting) => setting.key)])]
+    .filter((name) => !suppliedAutomatically(name) && !wired.has(name))
+    .sort();
 
   const hasApp =
     Boolean(detection.packageJson) ||
@@ -443,6 +484,7 @@ export async function analyzeProject(projectRoot: string): Promise<ProjectAnalys
     sellsProducts,
     envVarNames,
     unmanagedEnvVars,
+    requiredSettings: required,
     apiRoutes: scan.apiRoutes,
     services,
   };

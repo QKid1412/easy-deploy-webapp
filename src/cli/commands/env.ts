@@ -12,9 +12,10 @@
  * same code as a deploy, so secrets, per-app routing and placeholders match.
  *
  * `env pull` is the only command in the toolkit that writes real secrets into
- * the project directory, and it refuses to do so unless the target file is
- * covered by .gitignore.
+ * the project directory, and it refuses to do so unless git ignores the target
+ * file, git does not already track it, and it is not a symbolic link.
  */
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
@@ -29,6 +30,7 @@ import { backendHost, enabledProviders, webHost } from '../../providers/registry
 import type { DeploymentContext } from '../../providers/types.js';
 import { pathExists, readText, writeSecureText } from '../../utils/fs.js';
 import { errorMessage } from '../../utils/errors.js';
+import { run } from '../../utils/exec.js';
 
 export type EnvAction = 'list' | 'pull' | 'example' | 'push';
 
@@ -200,11 +202,10 @@ async function pullEnv(options: EnvOptions): Promise<number> {
 
   // Never write secrets into a file git could commit.
   await ensureGitignore(options.cwd);
-  const gitignore = (await readText(join(options.cwd, '.gitignore'))) ?? '';
-  // Only patterns git actually applies to .env.local (a bare ".env" does not).
-  if (!/^\s*(\.env\.local|\.env\*|\.env\.\*|\*\.local)\s*$/m.test(gitignore)) {
-    logger.failure('.gitignore does not cover .env.local - refusing to write secrets.');
-    logger.print('  Add ".env.local" to .gitignore and try again.');
+  const problem = await unsafeSecretFileReason(options.cwd, '.env.local');
+  if (problem) {
+    logger.failure(`${problem.message} - refusing to write secrets.`);
+    logger.print(`  ${problem.fix}`);
     return 1;
   }
 
@@ -233,6 +234,54 @@ async function pullEnv(options: EnvOptions): Promise<number> {
   for (const warning of warnings) logger.warn(warning);
 
   return 0;
+}
+
+/**
+ * Why secrets must not be written to `fileName` (relative to `cwd`), or null
+ * when it is safe: the file must not be a symbolic link, must not be tracked
+ * by git (.gitignore does not apply to tracked files), and git must ignore it.
+ * Outside a git repository, .gitignore itself is checked.
+ */
+export async function unsafeSecretFileReason(
+  cwd: string,
+  fileName: string,
+): Promise<{ message: string; fix: string } | null> {
+  const existing = await lstat(join(cwd, fileName)).catch(() => null);
+  if (existing?.isSymbolicLink()) {
+    return {
+      message: `${fileName} is a symbolic link`,
+      fix: `Writing through it would put secrets wherever it points. Delete the link and try again.`,
+    };
+  }
+  if (existing && !existing.isFile()) {
+    return { message: `${fileName} exists and is not a regular file`, fix: `Remove it and try again.` };
+  }
+
+  const inRepository = await run('git', ['rev-parse', '--is-inside-work-tree'], { cwd, timeout: 30_000 });
+  if (inRepository.ok && inRepository.stdout === 'true') {
+    const tracked = await run('git', ['ls-files', '--error-unmatch', '--', fileName], { cwd, timeout: 30_000 });
+    if (tracked.ok) {
+      return {
+        message: `${fileName} is tracked by git, so .gitignore does not apply to it`,
+        fix: `Stop tracking it (the file stays on disk): git rm --cached ${fileName} - then commit, and rotate any secret it ever held.`,
+      };
+    }
+    const ignored = await run('git', ['check-ignore', '-q', '--', fileName], { cwd, timeout: 30_000 });
+    if (!ignored.ok) {
+      return {
+        message: `git does not ignore ${fileName}`,
+        fix: `Add "${fileName}" to .gitignore (and remove any "!${fileName}" rule) and try again.`,
+      };
+    }
+    return null;
+  }
+
+  const gitignore = (await readText(join(cwd, '.gitignore'))) ?? '';
+  // Only patterns git actually applies to .env.local (a bare ".env" does not).
+  if (!/^\s*(\.env\.local|\.env\*|\.env\.\*|\*\.local)\s*$/m.test(gitignore)) {
+    return { message: `.gitignore does not cover ${fileName}`, fix: `Add "${fileName}" to .gitignore and try again.` };
+  }
+  return null;
 }
 
 async function pushEnv(options: EnvOptions): Promise<number> {

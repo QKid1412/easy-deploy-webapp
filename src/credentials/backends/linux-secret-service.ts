@@ -28,7 +28,18 @@ export class LinuxSecretServiceBackend implements SecretStoreBackend {
       timeout: 5_000,
     });
     const stderr = probe.stderr.toLowerCase();
-    if (stderr.includes('cannot autolaunch') || stderr.includes('dbus') || stderr.includes('no such')) {
+    // A running daemon with an empty or not-yet-created keyring answers "No
+    // such secret collection" / "No such item" (sometimes wrapped in a GDBus
+    // error). That keyring is usable - the first store creates it - so it must
+    // not push a desktop user onto the file fallback.
+    const daemonAnswered = /no ?such ?(?:secret ?)?(?:collection|item|object)/.test(stderr);
+    if (
+      !daemonAnswered &&
+      (stderr.includes('cannot autolaunch') ||
+        stderr.includes('dbus') ||
+        stderr.includes('not provided by any') ||
+        stderr.includes('name has no owner'))
+    ) {
       return false;
     }
     return probe.code === 0 || probe.code === 1;

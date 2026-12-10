@@ -7,12 +7,15 @@
  *   Linux   -> Secret Service via libsecret
  *   any     -> AES-256-GCM encrypted file (documented fallback)
  *
- * Override with VIBE_DEPLOY_CREDENTIAL_BACKEND=encrypted-file|memory.
+ * Override with VIBE_DEPLOY_CREDENTIAL_BACKEND=encrypted-file|memory|environment.
  * The `memory` backend exists so the test suite never touches a real keychain.
+ * When VIBE_DEPLOY_CREDENTIALS is set (CI), the read-only environment backend
+ * serves the bundle it holds, unless an override names another backend.
  */
 import { credentialIndexPath } from '../core/paths.js';
 import { readJson, writeSecureText } from '../utils/fs.js';
 import { EncryptedFileBackend } from './backends/encrypted-file.js';
+import { CREDENTIALS_ENV, EnvironmentBackend, readOnlyStoreError } from './backends/environment.js';
 import { LinuxSecretServiceBackend } from './backends/linux-secret-service.js';
 import { MacOSKeychainBackend } from './backends/macos-keychain.js';
 import { WindowsDpapiBackend } from './backends/windows-dpapi.js';
@@ -79,6 +82,12 @@ export async function getBackend(): Promise<SecretStoreBackend> {
     cachedBackend = new EncryptedFileBackend();
     return cachedBackend;
   }
+  // CI: the bundle `vibe-deploy ci` uploaded, read-only.
+  const bundle = process.env[CREDENTIALS_ENV];
+  if (override === 'environment' || (!override && bundle)) {
+    cachedBackend = new EnvironmentBackend(bundle ?? '');
+    return cachedBackend;
+  }
 
   for (const backend of CANDIDATES) {
     if (await backend.isAvailable()) {
@@ -91,6 +100,19 @@ export async function getBackend(): Promise<SecretStoreBackend> {
   // unreachable in practice - but keep the code total.
   cachedBackend = new EncryptedFileBackend();
   return cachedBackend;
+}
+
+/** True when credentials cannot be written: the CI bundle (VIBE_DEPLOY_CREDENTIALS). */
+export async function isReadOnlyStore(): Promise<boolean> {
+  return (await getBackend()).readOnly === true;
+}
+
+/**
+ * Throws before a command that changes credentials asks anything, when they
+ * cannot be written. `what` is what it would change, e.g. "the stripe credentials".
+ */
+export async function assertWritableStore(what: string): Promise<void> {
+  if (await isReadOnlyStore()) throw readOnlyStoreError(what);
 }
 
 /** True when the machine is falling back to file-based encryption. */

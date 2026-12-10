@@ -26,7 +26,7 @@ import { detectDistribution, distributionChecks } from './distribution.js';
 import { AREA_TITLES, type Area, type AreaReport, type MarketingCheck, type WebFramework } from './types.js';
 
 export interface ReadinessOptions {
-  /** Only these areas (e.g. seo-check runs discovery). */
+  /** Only these areas (e.g. `marketing-check --only seo` runs discovery). */
   areas?: Area[];
   /** Allow the network checks described above. */
   verify?: boolean;
@@ -120,7 +120,7 @@ export async function runReadiness(projectRoot: string, options: ReadinessOption
     const vercel = hasWebsite
       ? await inspectAnalytics(projectRoot, (config ?? { deployment: { rootDirectory: webRoot } }) as VibeConfig)
       : null;
-    const checks = analyticsChecks(config, analytics, Boolean(vercel?.wired));
+    const checks = analyticsChecks(config, analytics, Boolean(vercel?.wired), hasWebsite);
     if (options.verify && siteUrl && hasWebsite) await verifyLiveSite(checks, config, siteUrl, options.fetchPage ?? defaultFetchPage);
     area('analytics', checks);
   }

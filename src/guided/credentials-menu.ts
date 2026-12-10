@@ -1,6 +1,7 @@
 /**
  * Interactive `vibe-deploy credentials`: one place to see, add, test,
- * reconnect and remove every connection - no files to edit.
+ * reconnect and remove every connection - no files to edit. Testing and
+ * removing run the same code as the flags (src/cli/commands/credentials.ts).
  *
  *   🔐 Connected Services
  *
@@ -18,11 +19,11 @@ import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
 import { getBackend } from '../credentials/store.js';
-import { clearCredentialCache, deleteCredentials, listConfiguredProviders } from '../credentials/manager.js';
 import type { ProviderId } from '../credentials/types.js';
-import { getProvider } from '../providers/registry.js';
-import { VibeError, errorMessage } from '../utils/errors.js';
+import { VibeError } from '../utils/errors.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
+import { checkConnections } from '../credentials/connections.js';
+import { removeConnections } from '../cli/commands/credentials.js';
 import { explainError } from '../guide/friendly-errors.js';
 import { SETUP_ORDER, connectProvider, renderChecklist } from './accounts.js';
 import { bad, blank, done, say } from './shared.js';
@@ -34,9 +35,8 @@ type MenuChoice =
   | { action: 'remove' }
   | { action: 'back' };
 
-/** Validates every connected provider and prints a friendly result. */
+/** Validates every connected provider (checkConnections) and prints a friendly result. */
 export async function testAllConnections(): Promise<{ ok: ProviderId[]; failed: ProviderId[] }> {
-  const configured = await listConfiguredProviders();
   const ok: ProviderId[] = [];
   const failed: ProviderId[] = [];
 
@@ -44,29 +44,24 @@ export async function testAllConnections(): Promise<{ ok: ProviderId[]; failed: 
   say(colors.bold('Testing your connections...'));
   blank();
 
-  for (const id of SETUP_ORDER.filter((candidate) => configured.includes(candidate))) {
-    const guide = PROVIDER_GUIDES[id];
-    try {
-      const result = await ui.withSpinner(`Checking ${guide.name}`, () => getProvider(id).validate());
-      if (result.ok) {
-        ok.push(id);
-        done(`${guide.name} is working${isAdvanced() && result.account ? colors.dim(` (${result.account})`) : ''}`);
-      } else {
-        failed.push(id);
-        const friendly = explainError(
-          new VibeError(result.error ?? 'Validation failed', { provider: id, reason: result.error }),
-          id,
-        );
-        bad(`${guide.name}: ${friendly.headline} ${colors.dim(friendly.explanation)}`);
-      }
-    } catch (error) {
-      failed.push(id);
-      bad(`${guide.name}: ${explainError(error, id).headline}`);
-      if (isAdvanced()) say(colors.dim(`  ${errorMessage(error)}`));
+  const checks = await checkConnections(SETUP_ORDER, { spinnerLabel: (id) => `Checking ${PROVIDER_GUIDES[id].name}` });
+  for (const check of checks.filter((candidate) => candidate.configured)) {
+    const guide = PROVIDER_GUIDES[check.id];
+    if (check.ok) {
+      ok.push(check.id);
+      done(`${guide.name} is working${isAdvanced() && check.account ? colors.dim(` (${check.account})`) : ''}`);
+    } else if (check.thrown !== undefined) {
+      failed.push(check.id);
+      bad(`${guide.name}: ${explainError(check.thrown, check.id).headline}`);
+      if (isAdvanced()) say(colors.dim(`  ${check.error}`));
+    } else {
+      failed.push(check.id);
+      const friendly = explainError(new VibeError(check.error ?? 'Validation failed', { provider: check.id, reason: check.error }), check.id);
+      bad(`${guide.name}: ${friendly.headline} ${colors.dim(friendly.explanation)}`);
     }
   }
 
-  if (configured.length === 0) say(colors.dim('Nothing is connected yet.'));
+  if (ok.length + failed.length === 0) say(colors.dim('Nothing is connected yet.'));
   blank();
   return { ok, failed };
 }
@@ -84,25 +79,10 @@ async function pickProvider(message: string, ids: ProviderId[]): Promise<Provide
   return choice === 'back' ? null : choice;
 }
 
+/** Same removal as `credentials --remove` and `logout`. */
 async function removeConnection(configured: ProviderId[]): Promise<void> {
   const id = await pickProvider('Which connection should I remove?', configured);
-  if (!id) return;
-
-  const guide = PROVIDER_GUIDES[id];
-  blank();
-  say(`This removes ${guide.name} from this computer.`);
-  say(colors.dim(`Your ${guide.name} account and everything in it are not touched.`));
-  say(colors.dim('You can reconnect any time.'));
-
-  const approved = await ui.confirmDangerous({
-    message: `Remove the ${guide.name} connection from this computer?`,
-    phrase: 'REMOVE',
-  });
-  if (!approved) return;
-
-  await deleteCredentials(id);
-  clearCredentialCache();
-  done(`${guide.name} connection removed`);
+  if (id) await removeConnections({ providers: [id] });
 }
 
 /** The interactive credentials screen. Loops until "Back". */

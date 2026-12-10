@@ -43,6 +43,41 @@ export interface NeonState {
   roleName?: string;
   region?: string;
   createdByVibeDeploy?: boolean;
+  /** The branch preview and development settings use (database.neon.previewBranch). */
+  previewBranchId?: string;
+  previewBranchName?: string;
+  /** Migrations applied to the preview branch; `migrations` is production's. */
+  previewMigrations?: MigrationState;
+  /** Backup branches vibe-deploy made before migrating, oldest first. Only these are ever deleted. */
+  backups?: NeonBackupState[];
+}
+
+/**
+ * A Neon branch copied from the migrated branch right before migrations ran.
+ * Restoring means: restore `parentBranchId` from branch `id` (its head), or
+ * from the parent's own history at `createdAt` / `parentLsn`.
+ */
+export interface NeonBackupState {
+  /** The backup branch's id and name ("vibe-backup-<UTC yyyymmdd-hhmmss>"). */
+  id: string;
+  name: string;
+  /** When the copy was taken (ISO 8601, UTC). */
+  createdAt: string;
+  /** The branch that was backed up and then migrated: the one a restore targets. */
+  parentBranchId: string;
+  parentBranchName?: string;
+  /** The point in the parent's history the copy starts from, when Neon reports it. */
+  parentLsn?: string;
+  database: 'production' | 'preview';
+  /** Migration files that were about to be applied (paths relative to the Drizzle / Prisma root). */
+  migrations: string[];
+  /**
+   * This database's migration record before them (`appliedFiles`, empty when
+   * none had run): what to put back after a restore, so the next deploy
+   * checks those files again. Missing means unknown, and `rollback --database`
+   * refuses to restore.
+   */
+  appliedBefore?: string[];
 }
 
 export interface StripeState {
@@ -116,12 +151,56 @@ export interface DeployAttemptState {
   succeeded?: boolean;
 }
 
+/** One version a rollback went back to (ids, times and commit labels only). */
+export interface RollbackVersionState {
+  /** Vercel deployment id or Render deploy id. */
+  id: string;
+  /** When that version was originally deployed (ISO 8601). */
+  createdAt?: string;
+  commit?: string;
+}
+
+/**
+ * The last `vibe-deploy rollback`. Cleared by the next successful production
+ * deploy. `website.pendingPromotion` means Vercel is not giving new production
+ * deployments the domains until one is promoted, which that deploy does.
+ */
+export interface RollbackState {
+  at: string;
+  website?: { from?: string; to: RollbackVersionState; pendingPromotion?: boolean };
+  backend?: { from?: string; to: RollbackVersionState; rollbackDeployId?: string };
+  database?: {
+    /** The backup branch production was restored from, and when it was taken. */
+    backupName: string;
+    backupCreatedAt: string;
+    /** Production's state just before the restore. */
+    preservedBranchName: string;
+  };
+}
+
+/** What `vibe-deploy ci` set up for this project's repository. */
+export interface CiState {
+  /** 'owner/repo' the workflow and the Actions secret belong to. */
+  repository: string;
+  /** The workflow file, relative to the project root. */
+  workflowPath: string;
+  /** The Actions secret holding the credential bundle, when uploaded. */
+  secretName?: string;
+  /**
+   * sha256 (first 16 hex) of the bundle at upload time. Not reversible and
+   * holds no value; compared after a local deploy to tell when CI's copy is stale.
+   */
+  bundleHash?: string;
+  uploadedAt?: string;
+}
+
 export interface ProjectState {
   version: 1;
   projectName?: string;
   lastDeployAt?: string;
   lastDeployTarget?: 'production' | 'preview';
   lastAttempt?: DeployAttemptState;
+  lastRollback?: RollbackState;
   github?: GitHubState;
   vercel?: VercelState;
   neon?: NeonState;
@@ -130,6 +209,7 @@ export interface ProjectState {
   resend?: ResendState;
   render?: RenderState;
   migrations?: MigrationState;
+  ci?: CiState;
 }
 
 const EMPTY: ProjectState = { version: 1 };

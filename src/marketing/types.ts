@@ -44,5 +44,5 @@ export const AREA_TITLES: Record<Area, string> = {
   distribution: 'Distribution',
 };
 
-/** Web frameworks the SEO adapters understand. */
-export type WebFramework = 'next-app' | 'next-pages' | 'astro' | 'sveltekit' | 'nuxt' | 'remix' | 'vite' | 'static' | 'unknown';
+/** Web frameworks the SEO adapters understand. 'remix' includes React Router 7; 'cra' is Create React App (react-scripts). */
+export type WebFramework = 'next-app' | 'next-pages' | 'astro' | 'sveltekit' | 'nuxt' | 'remix' | 'vite' | 'cra' | 'static' | 'unknown';

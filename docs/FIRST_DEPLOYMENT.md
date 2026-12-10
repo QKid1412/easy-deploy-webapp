@@ -1,40 +1,32 @@
 # Your First Deployment
 
-This guide takes you from "my app works on my computer" to "my app is on the
-internet", assuming you know almost nothing about deployment. It takes about
-15 minutes the first time, most of it creating free accounts. After that,
-every deploy is one command.
+From "my app works on my computer" to "my app is on the internet", assuming
+you know almost nothing about deployment. The first time takes a while,
+mostly creating free accounts. After that, every deploy is one command.
 
-You will not need to:
+You will not need to create a `.env` file, find a database connection string,
+set up a webhook, create a storage bucket or run database commands. Your job
+is to choose the highlighted answer and paste a few keys when Vibe Deploy
+shows you where to find them.
 
-- create a `.env` file
-- find a database connection string
-- set up a webhook
-- create a storage bucket
-- copy keys between websites
-- change any hosting settings
-- run database commands
-
-Vibe Deploy does all of that. Your job is to click "yes" and paste a few keys
-when it tells you where to find them.
+> **Moving around the menus**: ↑ and ↓ to move, Enter to choose, Esc to go
+> back. The highlighted choice is the recommended one.
 
 ---
 
 ## Step 1 — Install
 
-You need **Node.js** (version 20.9 or newer). If you are not sure whether you
-have it, open a terminal and type:
+You need **Node.js** 20.9 or newer. Check with:
 
 ```bash
 node --version
 ```
 
-If you see something like `v22.1.0`, you're set. If you see an error, install
-it from [nodejs.org](https://nodejs.org) (the "LTS" button is fine) and open a
-new terminal.
+If you see something like `v22.1.0`, you're set. Otherwise install the "LTS"
+version from [nodejs.org](https://nodejs.org) and open a new terminal.
 
-Now open a terminal **in the Vibe Deploy folder** (the folder that contains
-Vibe Deploy's `README.md`) and run these three commands, one at a time:
+Open a terminal **in the Vibe Deploy folder** (the one containing Vibe
+Deploy's `README.md`) and run, one at a time:
 
 ```bash
 npm install
@@ -42,10 +34,9 @@ npm run build
 npm link
 ```
 
-`npm link` makes the `vibe-deploy` command available everywhere on your
-computer.
+`npm link` makes the `vibe-deploy` command available everywhere.
 
-> **"Opening a terminal in a folder"**: on Windows, open the folder in File
+> **Opening a terminal in a folder**: on Windows, open the folder in File
 > Explorer, click the address bar, type `cmd` and press Enter. On a Mac,
 > right-click the folder in Finder and choose *New Terminal at Folder*. In
 > VS Code or Cursor, use *Terminal → New Terminal*.
@@ -61,19 +52,12 @@ Open a terminal **in your app's folder** (the one with your app's
 vibe-deploy
 ```
 
-The first time, you'll see:
+The first time, you'll see a welcome screen:
 
 ```text
-╭──────────────────────────────────────────────╮
-│              🚀 Vibe Deploy                  │
-│      Deploy your app without the DevOps      │
-╰──────────────────────────────────────────────╯
-
 👋 Welcome to Vibe Deploy!
 
 It looks like this is your first time using Vibe Deploy.
-
-Don't worry — I'll walk you through everything.
 ...
 Let's get your computer ready.
 
@@ -82,10 +66,6 @@ Let's get your computer ready.
 ```
 
 Press **Enter**.
-
-> **Moving around the menus**: use the ↑ and ↓ arrow keys, then press Enter.
-> Esc goes back. You can always press Enter to accept the highlighted choice
-> - it is always the recommended one.
 
 ---
 
@@ -99,54 +79,48 @@ Vibe Deploy Setup
 
 ○ GitHub
 ○ Vercel
+○ Render
 ○ Neon
 ○ Stripe
 ○ Cloudflare R2
 ○ Resend
 
-0 / 6 connected
+0 / 7 connected
 
 ❯ ✨ Everything (Recommended)
-  🎯 Only what this project needs
   Let me choose
+  ← Back
 ```
 
-**Everything** is the best choice if you'll build more apps later - you do
-this once per computer, ever. If you only want to deploy this one app, pick
-**Only what this project needs**.
+**Everything** is best if you'll build more apps later - you do this once per
+computer. To connect only some services, pick **Let me choose** (Space to
+select, Enter to confirm). If the project already has Vibe Deploy settings, a
+**🎯 Only what this project needs** option appears too. Anything you skip
+now, Vibe Deploy asks for when a deploy needs it.
 
 Each service then gets its own step:
 
 ```text
-Step 2 of 6
+Step 2 of 7
 
 ☁️ Vercel
 
 Vercel is where your website will be hosted.
 
-❯ Do you already have a Vercel account?
-  Yes
+Do you already have a Vercel account?
+❯ Yes
   No
   ❓ What's Vercel?
   Skip for now
   ← Back
 ```
 
-- **No account?** Choose **No**. Vibe Deploy opens the signup page in your
-  browser. Sign up (signing in with GitHub is quickest), come back to the
-  terminal, and choose **I'm ready →**.
-- **Not sure what it is?** Choose **❓ What's Vercel?** for a two-sentence
-  explanation.
+- **No account?** Choose **No**. Vibe Deploy opens the signup page. Sign up
+  (signing in with GitHub is quickest), come back, and choose **I'm ready →**.
+- **Not sure what it is?** Choose **❓ What's Vercel?**.
 
-Next it asks how to connect:
-
-```text
-❯ 🌐 Open Vercel and connect   (I'll show you exactly where to click)
-  🔑 I already have a Vercel access token
-```
-
-Choose **Open Vercel and connect**. Vibe Deploy opens the right page and
-prints exactly what to click:
+Next, choose **🌐 Open Vercel and connect**. Vibe Deploy opens the right page
+and prints what to click:
 
 ```text
 Here's how to get your Vercel access token, step by step
@@ -156,76 +130,39 @@ Here's how to get your Vercel access token, step by step
   3. Name it "vibe-deploy", choose your account as the scope, and pick "No expiration".
   4. Click "Create" and copy the token.
 
-Permissions it needs: Full access to your personal account
+Permissions it needs: Full access to your personal account (or the team you pick)
 ```
 
-Copy the key from the website, go back to the terminal, and paste it
-(**Ctrl+V** on Windows, **Cmd+V** on Mac, or right-click). You'll see dots
-instead of the key - that's normal, it's hidden on purpose.
+Copy the key, go back to the terminal and paste it (**Ctrl+V** on Windows,
+**Cmd+V** on Mac, or right-click). You'll see dots instead of the key - that's
+on purpose. Vibe Deploy checks it straight away and prints
+`✓ Vercel connected`, or explains what's wrong and lets you try again.
 
-Vibe Deploy checks the key straight away:
+Repeat for each service. Your keys go into your computer's secure store,
+never into your project (see [SECURITY.md](SECURITY.md)). On a computer
+without one, Vibe Deploy says so and keeps them in an encrypted file in your
+home folder instead.
 
-```text
-✓ Vercel connected
-```
+Some services ask for more than one thing:
 
-If the key is wrong, it says so in plain English and lets you try again.
+- **Stripe** asks for a *secret key* (starts with `sk_test_`) and, optionally,
+  the *publishable key* (starts with `pk_test_`), both on the same page. Make
+  sure **Test mode** is on in Stripe - test mode never charges real money.
+- **Cloudflare R2** asks for your *Account ID* (shown on the R2 page), then an
+  *Access Key ID* and *Secret Access Key* (shown once, right after you create
+  an **Admin Read & Write** API token).
+- **Render** needs its API key, plus a one-time step in Render itself:
+  *Account Settings → Git Providers → GitHub*, giving Render access to your
+  repository.
 
-Repeat for each service. When you're done:
-
-```text
-✓ GitHub
-✓ Vercel
-✓ Neon
-✓ Stripe
-✓ Cloudflare R2
-✓ Resend
-
-6 / 6 connected
-
-🎉 You're fully configured!
-```
-
-> **Where do my keys go?** Into your computer's secure password store
-> (Keychain on Mac, Credential Manager on Windows). Never into your project,
-> so they can't be uploaded by accident.
-
-### A few services ask for more than one thing
-
-- **Stripe** asks for a *secret key* (starts with `sk_test_`) and a
-  *publishable key* (starts with `pk_test_`). Both are on the same page. Make
-  sure **Test mode** is switched on in Stripe - test mode never charges real
-  money.
-- **Cloudflare R2** asks for your *Account ID* (shown on the R2 page), an
-  *Access Key ID* and a *Secret Access Key* (both shown once, right after you
-  create the token). Choose **Admin Read & Write** when creating it.
+Per-provider details: [SETUP.md](SETUP.md).
 
 ---
 
-## Step 4 — Open your project
+## Step 4 — Let Vibe Deploy inspect your app
 
-If you started Vibe Deploy in your app's folder, you're already there. You'll
-see the main menu:
-
-```text
-What do you want to do?
-
-❯ 🚀 Deploy this app          my-app
-  🔧 Set up my accounts       6 / 6 connected
-  🔍 Check my project
-  ...
-```
-
-If Vibe Deploy says *"I couldn't find an app in this folder"*, you're in the
-wrong folder. Exit, change into the folder that has your app's
-`package.json`, and run `vibe-deploy` again.
-
----
-
-## Step 5 — Let Vibe Deploy inspect it
-
-Choose **🚀 Deploy this app**. Vibe Deploy reads your code - without
-changing anything - and tells you what it found:
+From the main menu choose **🚀 Deploy this app**. Vibe Deploy reads your
+code - without changing anything - and reports what it found:
 
 ```text
 🔎 Looking at your project...
@@ -234,6 +171,7 @@ Detected
 
 ✓ Next.js detected
 ✓ TypeScript detected
+✓ Drizzle detected
 ✓ Stripe detected
 ✓ File upload detected
 
@@ -242,51 +180,60 @@ Recommended
 ✓ Vercel - best home for Next.js apps
 ✓ GitHub - keeps your code safe and triggers deployments
 ✓ Neon PostgreSQL - your app stores data
+✓ Drizzle - keeps your database up to date safely
 ✓ Stripe - your app takes payments
 ✓ Cloudflare R2 - your app handles file uploads
 
 Email was not detected.
-```
 
-**Detected** is what's in your code. **Recommended** is what Vibe Deploy will
-set up. **Optional** (if shown) is nice-to-have, never required.
+Optional
 
----
+○ Resend - if you later want signup or receipt emails
+○ Sentry - to get told when your live app has an error
 
-## Step 6 — Accept the recommended configuration
-
-```text
 I'll set this up for you.
 
 ❯ 🚀 Continue
   ⚙️  Customize
   ❓ Why these services?
+  ← Back
 ```
 
-Press **Enter** to accept. If you'd rather answer a few simple questions
-("Does your app accept payments?"), choose **Customize** - every question has
-an **❓ I don't know — choose for me** answer that decides from your code.
+**Detected** is what's in your code, **Recommended** is what Vibe Deploy will
+set up, **Optional** is never required.
 
-A few things may come up along the way. The recommended answer is always
-highlighted:
-
-- **"Your app appears to sell products."** Vibe Deploy can create the product
-  and price in Stripe for you. It asks the name, the price in dollars, and
-  whether it's monthly, yearly or one-time. Deploying again never creates a
-  duplicate.
-- **"I noticed this project isn't using Git yet."** Choose **Yes, set it up
-  for me**. Git keeps a history of your code; Vibe Deploy sets it up and makes
-  sure secret files are never included. It may ask for your name and email -
-  they're only used to label your saved versions.
-- **"Would you like me to create the GitHub repository?"** Choose **Yes**. It
-  is private: only you can see it.
-- **"Your app uses Stripe, but Stripe isn't connected yet."** Choose
-  **Connect Stripe** and follow Step 3 for that one service - or skip it and
-  payments will be turned off for now.
+If it says *"I couldn't find an app in this folder"*, you're in the wrong
+folder: change into the folder with your app's `package.json` and run
+`vibe-deploy` again.
 
 ---
 
-## Step 7 — Deploy
+## Step 5 — Accept the recommended setup
+
+Press **Enter** on **🚀 Continue**. To decide yourself, choose
+**⚙️ Customize → 🎯 Answer a few simple questions** ("Does your app accept
+payments?"); each question has a **❓ I don't know — choose for me** answer
+that decides from your code.
+
+You may be asked a few more things:
+
+- **"Your app appears to sell products."** Vibe Deploy can create the product
+  and price in Stripe: it asks the name, the price in US dollars, and whether
+  it's monthly, yearly or one time. Deploying again never creates a duplicate.
+- **"I noticed this project isn't using Git yet."** Choose **Yes, set it up
+  for me**. Git keeps the history of your code; secret files are kept out of
+  it. If asked for your name and email, they only label your saved versions.
+- **"Would you like me to create the GitHub repository?"** Choose **Yes**. It
+  is private: only you can see it.
+- **"Your app uses Stripe, but Stripe isn't connected yet."** Choose
+  **🔧 Connect Stripe** and follow Step 3 for that service, or
+  **Skip Stripe and turn off payments** for now.
+- **Private values your app needs** (an AI or sign-in key no service
+  provides): paste each one; it's kept in your computer's secure store.
+
+---
+
+## Step 6 — Deploy
 
 Vibe Deploy runs a final check:
 
@@ -301,17 +248,7 @@ Services
 ✓ Vercel
 ✓ Neon
 ✓ Stripe
-
-Database
-✓ Connection available
-✓ Migration safe
-
-Security
-✓ Secrets not committed
-✓ Production variables configured
-
-Build
-✓ Build script found
+...
 
 Everything looks ready.
 
@@ -319,14 +256,16 @@ Everything looks ready.
   Not yet
 ```
 
-If something needs fixing, the check tells you what and offers
-**✓ Fix automatically** where it can. Press **Enter** to deploy:
+If something needs fixing, it says what and offers a fix (for example
+**✓ Fix automatically** or **✓ Add Vercel Analytics for me**). Press
+**Enter** to deploy:
 
 ```text
 🚀 Deploying my-app
 
-[████████████████░░░░] 78%
+[████████████████░░░░] 80%
 
+✓ Project checked
 ✓ Connected GitHub
 ✓ Created Vercel project
 ✓ Created Neon database
@@ -338,10 +277,7 @@ If something needs fixing, the check tells you what and offers
 ○ Checking your website
 ```
 
-This usually takes 1-3 minutes, most of it building your app.
-
-**If it stops halfway**, don't worry. You'll see what worked, what didn't,
-and a plain-English reason:
+**If it stops halfway**, you'll see what worked, what didn't, and why:
 
 ```text
 ⚠️  Deployment stopped
@@ -356,13 +292,12 @@ Don't worry — your database is safe.
   🛑 Stop
 ```
 
-Retrying reuses everything that already worked. See
-[TROUBLESHOOTING_FOR_HUMANS.md](TROUBLESHOOTING_FOR_HUMANS.md) if it keeps
-failing.
+Retrying reuses everything that already worked. If it keeps failing, see
+[TROUBLESHOOTING_FOR_HUMANS.md](TROUBLESHOOTING_FOR_HUMANS.md).
 
 ---
 
-## Step 8 — Open your live website
+## Step 7 — Open your live website
 
 ```text
 ╭──────────────────────────────────────────────╮
@@ -377,66 +312,35 @@ https://my-app.vercel.app
 ✓ Database connected
 ✓ Payments connected
 ✓ File storage connected
+✓ Code saved to GitHub
 
 ❯ 🌐 Open my website
   📊 Open Vercel
-  💳 Open Stripe
+  ...
+  📜 View detailed logs
   Done
 ```
 
-Choose **🌐 Open my website**. That address works for anyone, anywhere -
-send it to a friend.
+That address works for anyone, anywhere. The screen also has buttons for each
+service's dashboard and, when it can work one out, a marketing readiness
+score with the top things to do next.
 
-Payments start in **test mode**: try a purchase with the card number
+Payments start in **test mode**: try a purchase with the card
 `4242 4242 4242 4242`, any future date and any 3 digits. No real money moves.
 
 ---
 
 ## Next time
 
-Changed your code? Just run:
+Changed your code? Run `vibe-deploy` and choose **🚀 Deploy this app** again.
+Your latest changes are published; everything already set up is reused and
+your data is kept. A new app works the same way, in its own folder -
+your accounts are already connected.
 
-```bash
-vibe-deploy
-```
+## Going further
 
-and choose **🚀 Deploy this app** again. Everything is reused, so it's faster
-the second time, and your data is kept.
-
-Starting a new app? Same command in the new app's folder. Your accounts are
-already connected, so it goes straight to "Looking at your project...".
-
-## After launch: can people find it?
-
-The success screen shows a marketing readiness score and the top few things
-to do. For the full list, choose **📈 Marketing readiness** from the menu, or:
-
-```bash
-vibe-deploy marketing-check
-```
-
-It checks search engine setup, analytics, email, payments and sharing, and
-changes nothing unless you ask it to fix something. See
-[MARKETING_READINESS.md](MARKETING_READINESS.md).
-
-## Want to see more detail?
-
-Vibe Deploy starts in **Beginner Mode**, which hides technical details. If
-you're curious what's happening under the hood:
-
-```bash
-vibe-deploy mode advanced
-```
-
-shows resource IDs, the names of the settings being created, and full logs.
-`vibe-deploy mode beginner` switches back.
-
-## Questions?
-
-```bash
-vibe-deploy help
-vibe-deploy help stripe
-vibe-deploy help "api key"
-```
-
-or choose **❓ Help** from the menu.
+| Want to | Do this |
+| --- | --- |
+| Check whether people can find and use your app | Menu → **📈 Marketing readiness**, or `vibe-deploy marketing-check` ([MARKETING_READINESS.md](MARKETING_READINESS.md)) |
+| See ids, setting names and full logs | `vibe-deploy mode advanced` (`vibe-deploy mode beginner` switches back) |
+| Get a plain-English answer | Menu → **❓ Help**, or `vibe-deploy help stripe`, `vibe-deploy help "api key"` |

@@ -1,297 +1,255 @@
 # Setup
 
-Everything in this document happens once per machine.
+Once per machine: connect the accounts vibe-deploy deploys with. What each
+provider then does during a deploy is in [PROVIDERS.md](PROVIDERS.md).
 
 ```bash
-npm install
-npm run build
-npm link
-
+npm install && npm run build && npm link
 vibe-deploy setup
 ```
 
-`setup` shows where credentials will be stored, asks which providers you want,
-then walks through each one. You can re-run it any time - already-configured
-providers are left alone unless you ask to reconfigure them.
+In an interactive terminal in Beginner Mode, `setup` runs the guided wizard.
+Any of these flags, Advanced Mode (`vibe-deploy --advanced setup`, which
+replaces `setup --classic`), or no TTY runs the compact provider-by-provider
+flow instead - the same code as `credentials --add`:
 
 ```bash
-vibe-deploy setup --only stripe,resend   # configure a subset
-vibe-deploy setup --reconfigure          # redo everything
+vibe-deploy setup --only stripe,resend   # just these providers
+vibe-deploy setup --reconfigure          # redo already-configured providers
 vibe-deploy setup --offline              # skip live API validation
 ```
+
+Each credential is validated against the provider's API (unless `--offline`)
+and stored in the OS keychain - see [SECURITY.md](SECURITY.md#where-secrets-live).
+Already-configured providers are left alone unless you choose to reconfigure.
+
+In **Beginner Mode** (the default) the questions marked *Advanced* below are
+not asked; they take the default shown. `vibe-deploy mode advanced` shows them.
 
 ---
 
 ## GitHub
 
-```text
-GitHub Setup
-────────────────────────
+| | |
+| --- | --- |
+| Credential | `gh` CLI session, or a Personal Access Token |
+| Get it | <https://github.com/settings/tokens> - classic: **repo** scope; fine-grained: **Contents** and **Administration** read/write on the target repositories |
+| Asks | Auth method *(Advanced; default: token)*, token, default repository visibility *(Advanced; default: private)* |
 
-Authentication:
-
-> GitHub CLI
-  Personal Access Token
-
-Default repository visibility:
-
-> Private
-  Public
-```
-
-**GitHub CLI** (recommended). If `gh` is installed but not signed in,
-`vibe-deploy` runs `gh auth login` for you. No token is copied into our
-store - it is read from `gh` on demand, so signing out of `gh` revokes our
-access too.
-
-**Personal Access Token.** Create one at
-<https://github.com/settings/tokens>.
-
-- Classic token: tick the **repo** scope.
-- Fine-grained token: **Contents** read/write and **Administration**
-  read/write on the repositories (or organisation) you deploy to.
-
-The token is validated against `GET /user`, and missing scopes are reported
-before you rely on them.
-
----
+With **GitHub CLI**, `gh auth login` runs if needed. The token is read from
+`gh` on demand and never copied into the store, so `gh auth logout` revokes
+access too. A token is checked with `GET /user`; a classic token missing
+`repo` gets a warning. Fine-grained tokens report no scopes, so they are
+checked only when used.
 
 ## Vercel
 
-```text
-Vercel Setup
-────────────────────────
+| | |
+| --- | --- |
+| Credential | API token, or the token of a `vercel login` session |
+| Get it | <https://vercel.com/account/tokens>, with access to the scope you deploy into |
+| Asks | Auth method *(Advanced; default: token)*, token, team *(Advanced, only if you have teams; default: personal account)* |
 
-How would you like to authenticate?
+**Vercel CLI login** runs `vercel login` if needed, then reuses the CLI's
+stored token. If that token cannot be read from disk, you are asked for an API
+token instead. Installing the CLI (`npm i -g vercel`) also enables local
+builds - see [PROVIDERS.md](PROVIDERS.md#vercel).
 
-> Vercel CLI login
-  Vercel API Token
+## Render
 
-Vercel Team:
-[Personal Account ▼]
-```
+| | |
+| --- | --- |
+| Credential | API key |
+| Get it | <https://dashboard.render.com/u/settings#api-keys>, signed in to the workspace that should own the service |
+| Asks | API key, workspace (only if the key sees more than one; with `--offline`, its `tea-`/`usr-` id) |
 
-**Vercel CLI login** runs `vercel login`, then reuses the token that CLI
-session stored, so you do not have to paste anything. If the token cannot be
-read from disk, you are asked for an API token instead - `vibe-deploy` never
-guesses at CLI internals.
-
-**API Token.** Create one at <https://vercel.com/account/tokens>. Give it
-access to the scope (personal or team) you deploy into.
-
-After validation you pick the scope:
-
-```text
-✓ Vercel authentication successful
-✓ Account detected: your-username
-✓ Team/project access confirmed (personal account)
-```
-
-Installing the Vercel CLI (`npm i -g vercel`) is optional but recommended: it
-lets `vibe-deploy` build **locally**, so build errors appear in your terminal
-instead of in a web dashboard. Without it, deployments are triggered from your
-GitHub repository and built on Vercel.
-
----
+Also connect GitHub once at
+<https://dashboard.render.com/u/settings#git-providers> and allow the
+repository - Render builds from it.
 
 ## Neon
 
-```text
-Neon PostgreSQL
-────────────────────────
+| | |
+| --- | --- |
+| Credential | API key |
+| Get it | <https://console.neon.tech/app/settings/api-keys> |
+| Asks | Auth method *(Advanced; default: API key)*, API key, organisation *(Advanced, only if you have any; default: personal)*, default region *(Advanced; default: US East (Ohio), `aws-us-east-2`)* |
 
-Authentication method:
-
-> Neon API Key
-  Neon CLI Login
-
-Organization:
-[Personal ▼]
-
-Default region:
-[US East (Ohio) ▼]
-```
-
-Create an API key at
-<https://console.neon.tech/app/settings/api-keys>.
-
-The Neon CLI option runs `neonctl auth` for convenience, but the CLI stores a
-browser session rather than a reusable key, so you are still asked for an API
-key - that is what lets deployments run unattended.
-
-Available regions include US East (Virginia/Ohio), US West, **Canada
-(Central)**, Europe (Frankfurt/London), Asia Pacific (Singapore/Sydney) and
-two Azure regions.
-
-Per project, `vibe-deploy init` asks whether to create a new database or
-attach to an existing Neon project. Connection strings are fetched fresh on
-every deploy and never written into your project.
-
----
+**Neon CLI Login** runs `neonctl auth`, but the CLI keeps a browser session,
+not a reusable key, so you are still asked for an API key.
 
 ## Stripe
 
-```text
-Stripe Setup
-────────────────────────
+| | |
+| --- | --- |
+| Credential | Secret key per environment (`sk_` or restricted `rk_`); publishable key (`pk_`) optional |
+| Get it | <https://dashboard.stripe.com/apikeys> - the dashboard's test/live toggle decides which keys it shows |
+| Asks | Environments: test, live or both *(Advanced; default: test)*, auth method *(Advanced; default: secret key)*, then per environment the secret key and optional publishable key |
 
-Stripe environment:
-
-◉ Test
-◯ Live
-
-Authentication:
-
-> Stripe CLI login
-  Secret API Key
-```
-
-You can configure **test**, **live**, or both. They are stored separately and
-never mixed: pasting an `sk_live_` key while "Test" is selected is rejected
-with an explanation rather than silently accepted.
-
-Keys come from <https://dashboard.stripe.com/apikeys>. Make sure the dashboard
-is in the mode you are configuring - the test/live toggle changes which keys
-it shows.
-
-For each environment you provide:
-
-- **Secret key** (`sk_test_…` / `sk_live_…`) - server-side only
-- **Publishable key** (`pk_test_…` / `pk_live_…`) - optional, safe for the
-  browser
-
-The **Stripe CLI login** option runs `stripe login` and then reads the key
-from your CLI configuration when it can.
-
-After validation:
-
-```text
-✓ Stripe authentication successful
-✓ Account: My Stripe Account
-✓ Test mode available
-```
-
-Per project, `vibe-deploy init` asks which environment to use, whether to
-create products automatically, and whether to configure the webhook.
-
----
+Test and live keys are stored separately. A key whose prefix does not match
+the environment being configured is rejected. **Stripe CLI login** runs
+`stripe login` if needed and reads each mode's key from `stripe config
+--list`; if it cannot, you paste the key. Without a publishable key,
+`NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` is not set. A live account that cannot
+accept charges yet gets a warning.
 
 ## Cloudflare R2
 
-```text
-Cloudflare R2
-────────────────────────
+| | |
+| --- | --- |
+| Credential | Account ID + an **R2 API token's** Access Key ID and Secret Access Key (S3-compatible); optional Cloudflare API token |
+| Get it | <https://dash.cloudflare.com/?to=/:account/r2/api-tokens>, with *Object Read & Write*. The Account ID is the 32-character hex id in your dashboard URL. |
+| Asks | Account ID, Access Key ID, Secret Access Key, Cloudflare API token *(Advanced, optional)*, default public access *(Advanced; default: private)* |
 
-Account ID:
-[********************************]
-
-Access Key ID:
-[********************************]
-
-Secret Access Key:
-[********************************]
-```
-
-Create an **R2 API token** at
-<https://dash.cloudflare.com/?to=/:account/r2/api-tokens> with *Object Read &
-Write* permission. Cloudflare shows you an Access Key ID and a Secret Access
-Key - these are S3-compatible credentials, which is what R2's S3 API expects.
-
-The **Account ID** is the 32-character hex string in your Cloudflare dashboard
-URL.
-
-The optional **Cloudflare API Token** is only needed to turn on R2's managed
-public URL (`pub-….r2.dev`) automatically. Without it, public buckets require
-one manual click in the dashboard, and `vibe-deploy` prints exactly where.
-
-Default public access is **private**: objects are served through short-lived
-signed URLs rather than being world-readable.
-
----
+The Cloudflare API token is only used to turn on a bucket's managed public URL
+(`pub-….r2.dev`) automatically; without it, the deploy prints the manual step.
 
 ## Resend
 
-```text
-Resend Setup
-────────────────────────
-
-API Key:
-[********************************]
-
-Default From Email:
-[hello@example.com]
-```
-
-Create a key at <https://resend.com/api-keys>.
-
-The key is validated by listing your domains, and the CLI warns if your
-sender address uses a domain that is not verified - the most common reason
-email silently fails in production.
-
-Without a verified domain you can only send from `onboarding@resend.dev`,
-which is offered as the default.
-
----
-
-## Where credentials are stored
-
-| OS | Backend |
+| | |
 | --- | --- |
-| macOS | Keychain, via the built-in `security` tool |
-| Windows | DPAPI per-user encryption (same mechanism as Credential Manager) |
-| Linux | Secret Service / libsecret, via `secret-tool` |
-| Fallback | AES-256-GCM encrypted file |
+| Credential | API key (`re_…`) |
+| Get it | <https://resend.com/api-keys> - a full-access key if vibe-deploy should add your sending domain |
+| Asks | API key, default From address *(Advanced; default: `onboarding@resend.dev`; when asked, it suggests `hello@<your domain>`)* |
 
-No native modules are compiled, so `npm install` is fast and works on every
-Node version.
-
-Check what is configured:
-
-```bash
-vibe-deploy credentials        # which providers, and where secrets live
-vibe-deploy credentials test   # validate each one against its API
-```
-
-Neither command ever prints a secret value.
-
-See [SECURITY.md](SECURITY.md) for the threat model, and for how to strengthen
-the fallback store with `VIBE_DEPLOY_PASSPHRASE`.
+Setup lists your domains and warns when there are none: until a domain is
+verified you can only send from `onboarding@resend.dev`.
+`vibe-deploy credentials --test` warns when the From address's domain is not
+verified.
 
 ---
 
-## Removing credentials
+## Managing connections
+
+`credentials` does everything, from a menu or with flags:
 
 ```bash
-vibe-deploy logout                 # pick interactively
-vibe-deploy logout stripe resend   # specific providers
-vibe-deploy logout --all           # everything
+vibe-deploy credentials                       # menu: see, test, add, reconnect, remove
+vibe-deploy credentials show                  # which providers, and where secrets live
+vibe-deploy credentials --test                # validate each against its API (or: credentials test)
+vibe-deploy credentials --add stripe          # connect, or reconnect if already connected
+vibe-deploy credentials --remove stripe,resend # remove these (asks you to type REMOVE)
+vibe-deploy credentials --remove-all          # remove everything
 ```
 
-This deletes the local copy. It does **not** revoke the tokens - do that in
-each provider's dashboard.
+`logout stripe resend` and `logout --all` are shortcuts for the two remove
+forms. `credentials` never prints a secret value. Removing deletes only the
+local copy (`--force` skips the confirmation); revoke tokens in each
+provider's dashboard. It keeps project secrets (`vibe-deploy secrets`):
+remove those in each project with `vibe-deploy secrets remove KEY`.
 
 ---
 
 ## Non-interactive setup (CI)
 
-Every prompt has an environment variable equivalent:
-
-| Variable | Provider |
-| --- | --- |
-| `GITHUB_TOKEN` | GitHub |
-| `VERCEL_TOKEN` | Vercel |
-| `NEON_API_KEY` | Neon |
-| `STRIPE_TEST_SECRET_KEY`, `STRIPE_TEST_PUBLISHABLE_KEY` | Stripe (test) |
-| `STRIPE_LIVE_SECRET_KEY`, `STRIPE_LIVE_PUBLISHABLE_KEY` | Stripe (live) |
-| `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Cloudflare R2 |
-| `CLOUDFLARE_API_TOKEN` | Cloudflare (optional) |
-| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Resend |
+Non-interactive when `--yes` or `--json` is passed, stdin is not a TTY,
+`CI=true`, or `VIBE_DEPLOY_NON_INTERACTIVE=1`. Every secret prompt then reads
+an environment variable - the list, and the defaults used for the other
+questions, are in
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#answers-to-setup-prompts).
 
 ```bash
-vibe-deploy setup --yes --only vercel,neon
+VERCEL_TOKEN=… NEON_API_KEY=… vibe-deploy setup --yes --only vercel,neon
 vibe-deploy deploy --yes
 ```
 
-`--yes` also engages automatically when stdin is not a TTY or `CI=true`.
-Destructive migrations still refuse to run non-interactively unless you pass
-`--force`.
+On a machine with no OS keychain, set `VIBE_DEPLOY_PASSPHRASE` first - see
+[SECURITY.md](SECURITY.md#the-encrypted-file-fallback). A destructive
+migration still refuses to run non-interactively unless you pass `--force`.
+
+For GitHub Actions, use `vibe-deploy ci` instead (next section).
+
+---
+
+## Deploying from GitHub Actions
+
+Run once in the project, on the computer you deploy from:
+
+```bash
+vibe-deploy ci
+```
+
+It writes `.github/workflows/vibe-deploy.yml`, lists the credentials that go
+into the repository secret `VIBE_DEPLOY_CREDENTIALS` (names only), asks, and
+uploads them encrypted. Commit and push the workflow file: from then on every
+push to the production branch (`github.defaultBranch`, default `main`) deploys
+from GitHub, so deploys come from one place. Pushing a workflow file needs the
+`workflow` permission (`gh auth refresh -s workflow`, or a token with the
+`workflow` scope).
+
+| Command | What it does |
+| --- | --- |
+| `vibe-deploy ci --no-secret` | Write the workflow only |
+| `vibe-deploy ci --refresh` | Upload the credentials again, after they changed on this computer |
+| `vibe-deploy ci --remove` | Delete the secret and the generated workflow file (asks first) |
+| `vibe-deploy ci --tool-source <spec>` | Install vibe-deploy from another npm spec, e.g. `git+https://github.com/<owner>/<repo>.git#<commit>` |
+| `vibe-deploy ci --force` | Replace a workflow file that differs from the generated one |
+
+Uploading always needs an explicit yes: the prompt, or `--yes` when nothing
+can ask. Your GitHub token needs the `repo` scope (classic) or *Secrets: Read
+and write* on the repository (fine-grained). What is uploaded and who can use
+it: [SECURITY.md](SECURITY.md#github-actions).
+
+**The workflow.** On a push to the production branch, or a manual run
+(*Actions → vibe-deploy → Run workflow*) of that branch: Ubuntu, Node 22, the
+app's dependencies when migrations run (drizzle-kit or prisma needs them), then
+vibe-deploy itself at the commit this computer runs
+(`npm install --global git+https://github.com/<owner>/<repo>.git#<sha>`; its
+`prepare` script builds it), then `vibe-deploy deploy --production`. Deploys
+never overlap (a `concurrency` group), and the job has read-only access to the
+repository.
+
+**What differs from a deploy on your computer.**
+
+- Credentials are read-only. Anything that would change one stops the job:
+  make the change on your computer, then `vibe-deploy ci --refresh`.
+- Nothing is committed or pushed: the commit is already on GitHub. The
+  uploaded GitHub credentials hold no token.
+- The Stripe webhook is reused with the secret that was uploaded. CI never
+  creates or recreates it (it could not keep the new secret): deploy once from
+  your computer before the first CI run.
+- There is no `.vibe-deploy/state.json`, so which migrations are applied is
+  read from the database (`drizzle.__drizzle_migrations`, Drizzle's own
+  record). Only new files are checked and backed up. If drizzle.config sets
+  another migrations table or schema, every file counts as new. A destructive
+  migration stops the job: run that deploy from your computer. A schema change
+  without a committed migration file stops it too: run `drizzle-kit generate`
+  locally and commit the result. With Prisma, the record is `_prisma_migrations`;
+  a migration it shows as failed stops the job
+  ([Prisma ORM](PROVIDERS.md#prisma-orm)).
+- Neon backup branches made in CI are not recorded anywhere, so
+  `migrations.keepBackups` cannot delete them: remove old `vibe-backup-…`
+  branches in the Neon console now and then.
+- When a deploy on your computer changes a value CI holds a copy of (a new
+  webhook secret, a reconnected account, a project secret), it warns:
+  run `vibe-deploy ci --refresh`.
+- `vibe-deploy rollback` runs on your computer only: a CI run has none of the
+  versions and backups `.vibe-deploy/state.json` records. After a rollback,
+  the next push deploys and moves production forward again (on Vercel it also
+  promotes the new deployment, as Vercel requires after a rollback), though
+  `status` on your computer shows the rollback until you deploy from there.
+  Backups taken in CI are not offered by `rollback --database`; the plan says
+  so.
+- `doctor` and `status` work in the job: GitHub shows as connected without a
+  token, and services the bundle lacks point to `vibe-deploy ci --refresh`.
+
+Once CI deploys the project, a production deploy from your computer also asks
+the database which migrations are applied (CI's are not in your
+`.vibe-deploy/state.json`), and falls back to that record when the database
+cannot be read.
+
+**Pull requests** are not deployed by this workflow. Vercel's GitHub
+integration already builds a preview of each one, Render has a single
+environment, and secrets are not given to workflows run from forks.
+
+**Private vibe-deploy repository.** If the repository vibe-deploy is
+installed from is private, the job cannot fetch it with its own token. Store a
+token that can read it (fine-grained: *Contents: Read* on that repository) as
+the repository secret `VIBE_DEPLOY_TOOL_TOKEN`, and add this step before
+*Install vibe-deploy* (a later `vibe-deploy ci` then needs `--force`, and the
+step re-added):
+
+```yaml
+      - name: Allow access to the vibe-deploy repository
+        run: git config --global url."https://x-access-token:${{ secrets.VIBE_DEPLOY_TOOL_TOKEN }}@github.com/".insteadOf "https://github.com/"
+```

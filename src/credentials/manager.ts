@@ -12,7 +12,7 @@
  *  3. The non-secret index stays in sync with the store.
  */
 import { AuthError } from '../utils/errors.js';
-import { registerSecret } from '../utils/mask.js';
+import { registerRecordSecrets } from './secret-fields.js';
 import {
   getBackend,
   readIndex,
@@ -31,32 +31,9 @@ import { PROVIDER_IDS } from './types.js';
 
 const cache = new Map<ProviderId, unknown>();
 
-/** Clears the per-process credential cache (tests, and after `logout`). */
+/** Clears the per-process credential cache (tests, and after removing credentials). */
 export function clearCredentialCache(): void {
   cache.clear();
-}
-
-/** Registers every string in a credential record with the secret masker. */
-function registerRecordSecrets(record: unknown): void {
-  if (typeof record === 'string') {
-    registerSecret(record);
-    return;
-  }
-  if (Array.isArray(record)) {
-    for (const item of record) registerRecordSecrets(item);
-    return;
-  }
-  if (record && typeof record === 'object') {
-    for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
-      // Publishable keys, emails, regions, names and display settings are not
-      // secret; registering them would mask harmless output such as the
-      // account name.
-      if (/^(publishableKey|fromEmail|defaultRegion|method|orgName|accountName|login|username|teamSlug|defaultVisibility|defaultEnvironment|defaultPublicAccess|publicUrlBase)$/.test(key)) {
-        continue;
-      }
-      registerRecordSecrets(value);
-    }
-  }
 }
 
 /** Reads a provider's credentials, or null when it has not been configured. */

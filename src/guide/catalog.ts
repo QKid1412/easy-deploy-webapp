@@ -211,7 +211,7 @@ export const PROVIDER_GUIDES: Record<ProviderId, ProviderGuide> = {
       'create the database',
       'connect it to Vercel',
       'generate the database address your app uses',
-      'configure Drizzle',
+      'work with your Drizzle or Prisma setup',
       'run safe database updates',
     ],
   },
@@ -327,7 +327,14 @@ export const CONCEPTS: ConceptGuide[] = [
     title: 'What is a database migration?',
     answer:
       'When you change the shape of your data (for example, adding a "phone number" field), the live database has to be updated to match. Vibe Deploy does this for you, and stops to ask first if an update would delete any data.',
-    aliases: ['migration', 'schema', 'drizzle'],
+    aliases: ['migration', 'schema', 'drizzle', 'prisma'],
+  },
+  {
+    id: 'rollback',
+    title: 'My site broke after a deploy - how do I go back?',
+    answer:
+      'Run `vibe-deploy rollback`. It shows which earlier version of your website (and backend) goes live again, asks first, and switches back in seconds without rebuilding. Your database stays as it is; if a database update caused the problem, `vibe-deploy rollback --database` also puts back the copy saved right before that update, after you type a confirmation (newer data is kept aside in Neon, not deleted). When the problem is fixed, `vibe-deploy deploy` goes forward again.',
+    aliases: ['roll back', 'undo', 'go back', 'previous version', 'revert', 'restore'],
   },
   {
     id: 'webhooks',
@@ -349,6 +356,13 @@ export const CONCEPTS: ConceptGuide[] = [
     answer:
       'Test mode lets you try payments with fake cards (like 4242 4242 4242 4242) without charging anyone. Vibe Deploy starts in test mode; switch to live mode in Advanced settings when you are ready for real money.',
     aliases: ['test mode', 'live mode', 'stripe live'],
+  },
+  {
+    id: 'ci',
+    title: 'Can GitHub deploy for me on every push?',
+    answer:
+      'Yes: run `vibe-deploy ci` once. It adds a small workflow file to your project and stores your keys as an encrypted GitHub secret, so every push to your main branch is deployed by GitHub Actions instead of your computer. After you change a key on your computer, run `vibe-deploy ci --refresh`.',
+    aliases: ['github actions', 'continuous deployment', 'auto deploy', 'auto-deploy', 'workflow', 'ci/cd'],
   },
   {
     id: 'git',

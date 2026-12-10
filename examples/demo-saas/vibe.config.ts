@@ -37,6 +37,7 @@ export default {
       projectName: "demo-saas",
       region: "aws-us-east-2",
       branch: "main",
+      previewBranch: "preview",
       databaseName: "neondb",
       pooled: true
     }
@@ -84,7 +85,9 @@ export default {
     enabled: true,
     directory: "drizzle",
     generate: true,
-    allowDestructive: false
+    allowDestructive: false,
+    backup: true,
+    keepBackups: 2
   },
   healthCheckPath: "/api/health"
 };

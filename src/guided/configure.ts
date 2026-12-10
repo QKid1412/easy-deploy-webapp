@@ -175,11 +175,12 @@ export async function askServices(
     answers[question.need] = await ask(question, analysis, currentFor(current, question.need));
   }
 
-  const usesDrizzle = analysis.detection.signals.some((signal) => signal.id === 'drizzle' && signal.present);
+  // The ORM already chosen, else the one the project uses (Drizzle or Prisma).
+  const orm = current.orm !== 'none' ? current.orm : analysis.detection.suggestion.orm;
   return {
     github: answers.code,
     database: answers.database ? 'neon' : 'none',
-    orm: answers.database && (usesDrizzle || current.orm === 'drizzle') ? 'drizzle' : 'none',
+    orm: answers.database ? orm : 'none',
     payments: answers.payments ? 'stripe' : 'none',
     storage: answers.storage ? 'r2' : 'none',
     email: answers.email ? 'resend' : 'none',

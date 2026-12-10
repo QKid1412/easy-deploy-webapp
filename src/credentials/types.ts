@@ -75,6 +75,8 @@ export interface StripeCredentials {
    * existing endpoint instead of recreating it.
    */
   webhookSecrets?: Record<string, string>;
+  /** The endpoint each secret belongs to, same keys: a secret is only reused for its own endpoint. */
+  webhookEndpointIds?: Record<string, string>;
 }
 
 export interface CloudflareR2Credentials {
@@ -140,6 +142,8 @@ export interface SecretStoreBackend {
   readonly label: string;
   /** Where the secret physically lives, described without revealing it. */
   readonly location: string;
+  /** True when `set` and `delete` always fail (the CI bundle). */
+  readonly readOnly?: boolean;
   isAvailable(): Promise<boolean>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;

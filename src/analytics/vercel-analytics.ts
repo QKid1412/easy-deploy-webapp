@@ -139,10 +139,18 @@ export function manualInstructions(manager: AnalyticsStatus['packageManager'] = 
 // Source edits (pure, so they can be tested without touching disk)
 // ---------------------------------------------------------------------------
 
+/**
+ * One top-level import statement: `import x from 'y';`, a multi-line
+ * `import {\n a,\n} from 'y'`, or a side-effect `import './a.css'`, optionally
+ * followed by a trailing comment. The part before the module name never
+ * contains a quote, so a match cannot run on into the code that follows.
+ */
+const IMPORT_STATEMENT = /^import\s(?:[^'"]*?\bfrom\s*|\s*)['"][^'"\n]+['"][ \t]*;?[ \t]*(?:\/\/[^\n]*|\/\*[^\n]*?\*\/[ \t]*)?$/gm;
+
 /** Inserts `line` after the last top-level import (or after directives). */
 export function addImport(source: string, line: string): string {
   if (source.includes(line)) return source;
-  const imports = [...source.matchAll(/^import\s[\s\S]*?(?:from\s*)?['"][^'"\n]+['"];?[ \t]*$/gm)];
+  const imports = [...source.matchAll(IMPORT_STATEMENT)];
   if (imports.length > 0) {
     const last = imports[imports.length - 1];
     const end = (last.index ?? 0) + last[0].length;
@@ -153,14 +161,36 @@ export function addImport(source: string, line: string): string {
   return `${source.slice(0, at)}${line}\n${at === 0 ? '\n' : ''}${source.slice(at)}`;
 }
 
-/** App Router: `<Analytics />` just before `</body>`. Null when there is no </body>. */
+/**
+ * App Router: `<Analytics />` immediately before `</body>`. Null when the
+ * layout's shape is not clearly understood (no `<body>`, or more than one) -
+ * then it has to be added by hand rather than risk breaking the JSX.
+ */
 export function wireNextApp(source: string): string | null {
-  const body = source.lastIndexOf('</body>');
-  if (body === -1) return null;
+  const opens = source.match(/<body\b/g) ?? [];
+  const closes = source.match(/<\/body\s*>/g) ?? [];
+  if (opens.length !== 1 || closes.length !== 1) return null;
+  const body = source.search(/<\/body\s*>/);
+  if (source.indexOf('<body') > body) return null;
+  if (/<Analytics\b/.test(source)) return null;
+
   const lineStart = source.lastIndexOf('\n', body) + 1;
-  const indent = source.slice(lineStart, body).match(/^\s*/)?.[0] ?? '';
-  const inserted = `${source.slice(0, lineStart)}${indent}  <Analytics />\n${source.slice(lineStart)}`;
-  return addImport(inserted, "import { Analytics } from '@vercel/analytics/next';");
+  const before = source.slice(lineStart, body);
+  // `</body>` on its own line: a new, indented line above it. Otherwise
+  // (`<body>{children}</body>`, `>{children}</body>`) right before the tag.
+  const inserted = /^[ \t]*$/.test(before)
+    ? `${source.slice(0, lineStart)}${before}  <Analytics />\n${source.slice(lineStart)}`
+    : `${source.slice(0, body)}<Analytics />${source.slice(body)}`;
+  const importLine = "import { Analytics } from '@vercel/analytics/next';";
+  const result = addImport(inserted, importLine);
+
+  // Only an edit we can vouch for: one component, directly inside </body>,
+  // and the import on a line of its own.
+  const ok =
+    (result.match(/<Analytics \/>/g) ?? []).length === 1 &&
+    /<Analytics \/>\s*<\/body\s*>/.test(result) &&
+    (result.startsWith(`${importLine}\n`) || result.includes(`\n${importLine}\n`));
+  return ok ? result : null;
 }
 
 /** Pages Router: `<Analytics />` next to `<Component {...pageProps} />`. */
@@ -242,7 +272,7 @@ export async function addAnalytics(
   else next = source === null ? null : wireVite(source);
 
   if (next === null) {
-    return { ok: false, changed: [], problem: `I couldn't find where to add it in ${target.file}.` };
+    return { ok: false, changed: [], problem: `I couldn't safely work out where to add it in ${target.file}, so I left it unchanged - please add it manually.` };
   }
 
   const changed: string[] = [];

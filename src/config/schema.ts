@@ -7,9 +7,10 @@
  * copy/paste is caught before it can be committed.
  */
 import { z } from 'zod';
+import { looksSecret, secretValueKind } from '../environment/manifest.js';
 
 export const DATABASE_PROVIDERS = ['neon', 'none'] as const;
-export const ORM_PROVIDERS = ['drizzle', 'none'] as const;
+export const ORM_PROVIDERS = ['drizzle', 'prisma', 'none'] as const;
 export const PAYMENT_PROVIDERS = ['stripe', 'none'] as const;
 export const STORAGE_PROVIDERS = ['r2', 'none'] as const;
 export const EMAIL_PROVIDERS = ['resend', 'none'] as const;
@@ -21,29 +22,27 @@ export const RENDER_REGIONS = ['oregon', 'ohio', 'virginia', 'frankfurt', 'singa
 
 /** Which deployed app receives a value: the website, the backend service, or both. */
 export const APP_TARGETS = ['web', 'backend', 'both'] as const;
+export type AppTarget = (typeof APP_TARGETS)[number];
 
 /** Environment variable names: upper-case letters, digits and underscores. */
 const ENV_KEY = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Use UPPER_SNAKE_CASE names, e.g. CLERK_SECRET_KEY');
-
-/** Keys that must never appear in a committed config file. */
-const SECRET_KEY_PATTERN =
-  /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|API_KEY|APIKEY|CREDENTIAL|DATABASE_URL)/i;
 
 /** Values that look like a live credential regardless of their key name. */
 const SECRET_VALUE_PATTERN =
   /^(sk_(live|test)_|rk_(live|test)_|whsec_|re_[A-Za-z0-9]{16,}|gh[pousr]_|github_pat_)|:\/\/[^\s:@/]+:[^\s@/]+@/;
 
 const publicEnvSchema = z
-  .record(z.string())
+  .record(z.string(), z.string())
   .refine(
-    (record) => Object.keys(record).every((key) => !SECRET_KEY_PATTERN.test(key)),
+    // The same name rule a deploy applies to public variables.
+    (record) => Object.keys(record).every((key) => !looksSecret(key)),
     {
       message:
         'env.public must not contain secret-looking keys (SECRET/TOKEN/PASSWORD/API_KEY/DATABASE_URL). Secrets belong in the credential store, not in vibe.config.ts.',
     },
   )
   .refine(
-    (record) => Object.values(record).every((value) => !SECRET_VALUE_PATTERN.test(value)),
+    (record) => Object.values(record).every((value) => !SECRET_VALUE_PATTERN.test(value) && !secretValueKind(value)),
     {
       message:
         'env.public contains a value that looks like a live credential. Remove it: vibe.config.ts is committed to git.',
@@ -102,7 +101,11 @@ export const renderServiceSchema = z
     dockerCommand: z.string().optional(),
     /** Runs before each release, e.g. database migrations. */
     preDeployCommand: z.string().optional(),
-    healthCheckPath: z.string().startsWith('/').default('/'),
+    /**
+     * Path Render probes before routing traffic to a new deploy (any 2xx/3xx
+     * passes). Left out, Render only checks that the port accepts connections.
+     */
+    healthCheckPath: z.string().startsWith('/').optional(),
     plan: z.string().default('starter'),
     region: z.enum(RENDER_REGIONS).default('oregon'),
     numInstances: z.number().int().min(1).default(1),
@@ -120,7 +123,7 @@ export const renderServiceSchema = z
   .superRefine((value, ctx) => {
     if (value.runtime !== 'docker' && (!value.buildCommand || !value.startCommand)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: `buildCommand and startCommand are required for the "${value.runtime}" runtime`,
         path: [value.buildCommand ? 'startCommand' : 'buildCommand'],
       });
@@ -155,7 +158,7 @@ export const vibeConfigSchema = z.object({
        */
       analytics: z.boolean().default(true),
     })
-    .default({ provider: 'vercel', domains: [], analytics: true }),
+    .prefault({ provider: 'vercel', domains: [], analytics: true }),
 
   services: z
     .object({
@@ -166,7 +169,7 @@ export const vibeConfigSchema = z.object({
       storage: z.enum(STORAGE_PROVIDERS).default('none'),
       email: z.enum(EMAIL_PROVIDERS).default('none'),
     })
-    .default({
+    .prefault({
       github: true,
       database: 'none',
       orm: 'none',
@@ -210,22 +213,38 @@ export const vibeConfigSchema = z.object({
           region: z.string().default('aws-us-east-2'),
           /** Neon branch to deploy against. */
           branch: z.string().default('main'),
+          /**
+           * Branch the website's preview and development settings use, created
+           * from the production branch. `false` gives every target production.
+           */
+          previewBranch: z.union([z.literal(false), z.string().trim().min(1)]).default('preview'),
           databaseName: z.string().default('neondb'),
           /** Use the pooled (PgBouncer) connection string. */
           pooled: z.boolean().default(true),
           /** Which app connects to the database. A separate API usually does; the website then needs no URL. */
           app: z.enum(APP_TARGETS).default('web'),
+          /**
+           * Scheme for the backend's connection strings, e.g. "postgresql+psycopg"
+           * (SQLAlchemy picks its driver from it). "postgresql+asyncpg" also turns
+           * sslmode into ssl=require and drops channel_binding, which asyncpg
+           * rejects. The website always gets "postgresql://".
+           */
+          urlScheme: z
+            .string()
+            .regex(/^postgres(?:ql)?(?:\+[a-z0-9_]+)?$/, 'Use a scheme like "postgresql+psycopg" (no "://")')
+            .optional(),
           /** Variable names the app reads. */
           variables: z
             .object({
               pooled: ENV_KEY.default('DATABASE_URL'),
               direct: ENV_KEY.default('DATABASE_URL_UNPOOLED'),
             })
-            .default({ pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' }),
+            .prefault({ pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' }),
         })
-        .default({
+        .prefault({
           region: 'aws-us-east-2',
           branch: 'main',
+          previewBranch: 'preview',
           databaseName: 'neondb',
           pooled: true,
           app: 'web',
@@ -239,6 +258,8 @@ export const vibeConfigSchema = z.object({
       stripe: z
         .object({
           environment: z.enum(['test', 'live']).default('test'),
+          /** Which app gets the Stripe keys. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
           /** Create/reuse the products below during deploy. */
           createProducts: z.boolean().default(false),
           products: z.array(stripeProductSchema).default([]),
@@ -260,9 +281,9 @@ export const vibeConfigSchema = z.object({
             })
             // Parsed through the object above, so its defaults (including the
             // six events) apply when the block is left out.
-            .default({}),
+            .prefault({}),
         })
-        .default({ environment: 'test', createProducts: false, products: [] }),
+        .prefault({ environment: 'test', createProducts: false, products: [] }),
     })
     .optional(),
 
@@ -275,8 +296,10 @@ export const vibeConfigSchema = z.object({
           /** Public base URL when the bucket is fronted by a custom domain. */
           publicUrl: z.string().optional(),
           createIfMissing: z.boolean().default(true),
+          /** Which app gets the R2 keys. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
         })
-        .default({ publicAccess: 'private', createIfMissing: true }),
+        .prefault({ publicAccess: 'private', createIfMissing: true }),
     })
     .optional(),
 
@@ -291,19 +314,24 @@ export const vibeConfigSchema = z.object({
            * prints must be added at your domain provider.
            */
           domain: z.string().optional(),
+          /** Which app gets the Resend key. Default: the website (the backend when there is none). */
+          app: z.enum(APP_TARGETS).optional(),
         })
-        .default({}),
+        .prefault({}),
     })
     .optional(),
 
   migrations: z
     .object({
       enabled: z.boolean().default(true),
-      /** Path to drizzle.config.ts, relative to the project root. */
+      /**
+       * Drizzle: path to drizzle.config.ts. Prisma: path to the schema file or
+       * folder. Relative to the project root; detected when left out.
+       */
       configPath: z.string().optional(),
-      /** Directory holding generated SQL migrations. */
-      directory: z.string().default('drizzle'),
-      /** Generate migrations from the schema before applying them. */
+      /** Directory holding the SQL migrations. Detected when left out (Drizzle: "drizzle"). */
+      directory: z.string().optional(),
+      /** Drizzle only: generate migrations from the schema before applying them. */
       generate: z.boolean().default(true),
       /**
        * Destructive statements always require an explicit confirmation.
@@ -311,6 +339,14 @@ export const vibeConfigSchema = z.object({
        * the default.
        */
       allowDestructive: z.literal(false).default(false),
+      /**
+       * Neon only: copy the database to a backup branch
+       * ("vibe-backup-<UTC time>", no compute) right before pending
+       * migrations are applied. If the copy fails, nothing is migrated.
+       */
+      backup: z.boolean().default(true),
+      /** Backups kept per database (production, preview); older ones vibe-deploy made are deleted. */
+      keepBackups: z.number().int().min(1).max(10).default(2),
     })
     .optional(),
 
@@ -320,9 +356,9 @@ export const vibeConfigSchema = z.object({
        * Non-secret values for the website, e.g. feature flags. May reference
        * {{web.url}} and {{backend.url}}, filled in during the deploy.
        */
-      public: publicEnvSchema.default({}),
+      public: publicEnvSchema.prefault({}),
       /** Non-secret values for the backend service. Same rules and placeholders. */
-      backend: publicEnvSchema.default({}),
+      backend: publicEnvSchema.prefault({}),
       /**
        * Variable names that must be set for the website or the backend (by a
        * provider, a secret, or env.public / env.backend). A missing one stops the deploy.
@@ -337,7 +373,7 @@ export const vibeConfigSchema = z.object({
       /** Repo-relative globs to skip, for harmless look-alikes such as fake keys in tests. */
       allow: z.array(z.string()).default([]),
     })
-    .default({ allow: [] }),
+    .prefault({ allow: [] }),
 
   /**
    * Growth integrations. Every value here is public by design - it ships in
@@ -370,7 +406,7 @@ export const vibeConfigSchema = z.object({
             })
             .optional(),
         })
-        .default({}),
+        .prefault({}),
     })
     .optional(),
 
@@ -421,9 +457,35 @@ export function parseConfig(value: unknown): ConfigParseResult {
 }
 
 /** Cross-field rules that the shape-level schema cannot express. */
-/** Drizzle migrations run on deploy: Drizzle is the ORM and migrations are not switched off. */
+/** Migrations run on deploy: the ORM is Drizzle or Prisma and migrations are not switched off. */
 export function runsMigrations(config: VibeConfig): boolean {
-  return config.services.orm === 'drizzle' && config.migrations?.enabled !== false;
+  return config.services.orm !== 'none' && config.migrations?.enabled !== false;
+}
+
+/** The Neon branch for preview and development settings, or null when switched off. */
+export function neonPreviewBranch(config: VibeConfig): string | null {
+  if (config.services.database !== 'neon') return null;
+  const name = config.database?.neon.previewBranch ?? 'preview';
+  return name === false ? null : name;
+}
+
+/**
+ * True when a deploy to `target` migrates the preview branch instead of
+ * production: a preview deploy whose website uses the database. A backend-only
+ * database stays on production (Render has one environment).
+ */
+export function migratesPreviewBranch(config: VibeConfig, target: 'production' | 'preview'): boolean {
+  return target === 'preview' && neonPreviewBranch(config) !== null && (config.database?.neon.app ?? 'web') !== 'backend';
+}
+
+/**
+ * How many Neon backup branches to keep per database when migrations are
+ * backed up first (migrations.backup), or null when they are not: backups are
+ * off, migrations do not run, or the database is not Neon.
+ */
+export function migrationBackups(config: VibeConfig): { keep: number } | null {
+  if (!runsMigrations(config) || config.services.database !== 'neon' || config.migrations?.backup === false) return null;
+  return { keep: config.migrations?.keepBackups ?? 2 };
 }
 
 export function validateConsistency(config: VibeConfig): ConfigValidationIssue[] {
@@ -486,6 +548,19 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     }
   }
 
+  for (const [path, target] of [
+    ['payments.stripe.app', config.payments?.stripe.app],
+    ['storage.r2.app', config.storage?.r2.app],
+    ['email.resend.app', config.email?.resend.app],
+  ] as const) {
+    if ((target === 'backend' || target === 'both') && !config.backend) {
+      issues.push({ path, message: `${path} is "${target}" but no backend is configured.` });
+    }
+    if ((target === 'web' || target === 'both') && config.deployment.provider === 'none') {
+      issues.push({ path, message: `${path} is "${target}" but there is no website host.` });
+    }
+  }
+
   const seen = new Set<string>();
   for (const secret of config.secrets) {
     if (seen.has(secret.key)) issues.push({ path: `secrets.${secret.key}`, message: 'Declared twice.' });
@@ -508,10 +583,10 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     }
   }
 
-  if (config.services.orm === 'drizzle' && config.services.database === 'none') {
+  if (config.services.orm !== 'none' && config.services.database === 'none') {
     issues.push({
       path: 'services.orm',
-      message: 'Drizzle is enabled but no database is selected. Set services.database to "neon".',
+      message: `${config.services.orm === 'prisma' ? 'Prisma' : 'Drizzle'} is enabled but no database is selected. Set services.database to "neon".`,
     });
   }
 
@@ -519,6 +594,21 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     issues.push({
       path: 'database',
       message: 'services.database is "neon" but the database block is missing.',
+    });
+  }
+
+  if (config.database?.neon.urlScheme && config.database.neon.app === 'web') {
+    issues.push({
+      path: 'database.neon.urlScheme',
+      message: 'urlScheme only changes the backend\'s connection strings, but database.neon.app is "web". Set app to "backend" or "both", or remove urlScheme.',
+    });
+  }
+
+  const previewBranch = neonPreviewBranch(config);
+  if (previewBranch !== null && previewBranch ===(config.database?.neon.branch ?? 'main')) {
+    issues.push({
+      path: 'database.neon.previewBranch',
+      message: `The preview branch must differ from the production branch ("${previewBranch}"). Pick another name, or set it to false.`,
     });
   }
 

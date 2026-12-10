@@ -1,394 +1,198 @@
 # Troubleshooting
 
-Start here:
+Exact messages, their cause, and the fix. For plain-English symptoms ("my
+email isn't sent"), see
+[TROUBLESHOOTING_FOR_HUMANS.md](TROUBLESHOOTING_FOR_HUMANS.md).
 
-```bash
-vibe-deploy doctor
-```
-
-It checks the toolchain, the credential store, and every configured provider,
-and prints the fix for anything it finds. Add `--debug` to any command for a
-stack trace.
+Start with `vibe-deploy doctor`: it checks the toolchain, the credential store
+and every configured provider, and prints a fix for each problem. Add
+`--debug` (or `VIBE_DEPLOY_DEBUG=1`) to any command for a stack trace.
 
 ---
 
 ## Installation
 
-### `vibe-deploy: command not found`
+| Message | Cause → fix |
+| --- | --- |
+| `vibe-deploy: command not found` | Not built or not linked: `npm install && npm run build && npm link`. Then check npm's global bin is on `PATH`: `npm prefix -g` (Windows: that folder, usually `%APPDATA%\npm`; macOS/Linux: its `bin/`). |
+| `Node 20+ is required.` (doctor) | Install Node 20.9 or newer from <https://nodejs.org>. |
 
-`npm link` did not put the binary on your PATH, or the build has not run.
+## Credentials and setup
 
-```bash
-npm install
-npm run build
-npm link
-```
-
-Check where npm puts global binaries and that it is on your PATH:
-
-```bash
-npm bin -g
-```
-
-On Windows this is usually `%APPDATA%\npm`.
-
-### `Node 20+ is required`
-
-Check with `node -v`. Install 20.9 or newer from <https://nodejs.org>. The
-toolkit uses the global `fetch` and other APIs that older versions lack.
-
----
-
-## Setup
-
-### "No OS keychain was found on this machine"
-
-You are on a system without a Secret Service daemon - typically a headless
-Linux box or a container. Secrets fall back to an encrypted file.
-
-Strengthen it with a passphrase:
-
-```bash
-export VIBE_DEPLOY_PASSPHRASE='a long passphrase you do not use elsewhere'
-vibe-deploy setup
-```
-
-Set the same variable whenever you run `vibe-deploy` afterwards. See
-[SECURITY.md](SECURITY.md#the-encrypted-file-fallback).
-
-### "This credential store was created with VIBE_DEPLOY_PASSPHRASE set"
-
-The store was written with a passphrase and you are now running without it (or
-the reverse). Set the variable again, or start fresh:
-
-```bash
-rm ~/.vibe-deploy/credentials.enc
-vibe-deploy setup
-```
-
-### GitHub: "The token was rejected (401 Unauthorized)"
-
-The token is wrong, expired, or revoked. Create a new one at
-<https://github.com/settings/tokens>:
-
-- Classic token: tick **repo**.
-- Fine-grained token: **Contents** read/write and **Administration**
-  read/write on the target repositories.
-
-Then `vibe-deploy setup --only github --reconfigure`.
-
-### GitHub: "Token is missing the 'repo' scope"
-
-The token authenticates but cannot create repositories. Regenerate it with the
-`repo` scope. Fine-grained tokens report no scopes at all, so this warning does
-not appear for them - permissions surface when they are used.
-
-### Vercel: "Signed in to the Vercel CLI, but its token could not be read"
-
-The CLI is authenticated but its token file is not where we looked. Create an
-access token at <https://vercel.com/account/tokens> and paste it when asked.
-Everything else works identically.
-
-### Stripe: "That is a live key, but test mode was selected"
-
-Deliberate. Mixing test and live credentials is how a test transaction becomes
-a real charge. Switch the Stripe dashboard to the matching mode - the
-test/live toggle changes which keys it shows - and copy the key again.
-
-### Cloudflare: "The R2 access keys were rejected"
-
-Three common causes:
-
-1. You used a **Cloudflare account API token** instead of an **R2 API token**.
-   They are different. Create an R2 token at *R2 → Manage R2 API Tokens*; it
-   gives you an Access Key ID and a Secret Access Key.
-2. The Account ID belongs to a different account than the token.
-3. The token lacks *Object Read & Write*.
-
-### Resend: "No domains configured"
-
-Not an error. Until you verify a domain you can only send from
-`onboarding@resend.dev`, which setup offers as the default. Verify a domain at
-<https://resend.com/domains> when you are ready, then re-run
-`vibe-deploy setup --only resend --reconfigure`.
-
----
+| Message | Cause → fix |
+| --- | --- |
+| `No OS keychain was found on this machine.` | No Secret Service daemon (headless Linux, container); secrets use the encrypted-file fallback. Set `VIBE_DEPLOY_PASSPHRASE` before `setup` and on every later run - see [SECURITY.md](SECURITY.md#the-encrypted-file-fallback). |
+| `This credential store was created with VIBE_DEPLOY_PASSPHRASE set. …` / `… created without a passphrase. …` | The passphrase setting differs from when the store was written. Restore it, or delete `~/.vibe-deploy/credentials.enc` and run `vibe-deploy setup` again. |
+| `The encrypted credential store (~/.vibe-deploy/credentials.enc) has unsupported key-derivation settings.` | The file's recorded scrypt settings are out of range (edited or damaged). Delete it and run `vibe-deploy setup` again. |
+| `The token was rejected (401 Unauthorized).` (GitHub) | Wrong, expired or revoked token. Create one at <https://github.com/settings/tokens> (scopes: [SETUP.md](SETUP.md#github)), then `vibe-deploy setup --only github --reconfigure`. |
+| `Token is missing the "repo" scope …` | A classic token without `repo` cannot create repositories. Regenerate it with `repo`. |
+| ``The `gh` CLI is not authenticated on this machine.`` | GitHub is set to use the `gh` CLI: run `gh auth login`. |
+| `Signed in to the Vercel CLI, but its token could not be read automatically.` | The CLI's `auth.json` was not found. Paste a token from <https://vercel.com/account/tokens> when asked. |
+| `No usable Vercel token was found.` | Run `vercel login`, or create a token and run `vibe-deploy setup --only vercel --reconfigure`. |
+| `That is a live key, but test mode was selected` (or the reverse) | Deliberate: test and live never mix. Switch the Stripe dashboard to the matching mode and copy the key again. |
+| `That does not look like a Stripe secret key` | Secret keys start with `sk_test_`/`sk_live_` (or `rk_` for restricted keys), not `pk_`. |
+| `The R2 access keys were rejected.` | Usually a Cloudflare **account** API token instead of an **R2** API token's Access Key ID / Secret Access Key, an Account ID from another account, or missing *Object Read & Write*. |
+| `No domains configured - you can only send from onboarding@resend.dev for now.` | A warning, not an error. Verify a domain at <https://resend.com/domains>, or set `email.resend.domain` and deploy. |
+| `The API key was rejected.` (Resend) | Create a new key at <https://resend.com/api-keys> and re-run setup. |
+| `This Render API key has no workspace` | Create the key while signed in to the workspace that should own the service. |
+| `Your <provider> credentials were rejected or lack the required scope.` | The API returned 401/403 (Neon, Vercel, Render and others). `vibe-deploy setup --only <provider> --reconfigure`. |
 
 ## Project configuration
 
-### "This project is not configured for vibe-deploy"
-
-There is no `vibe.config.ts` in the directory.
-
-```bash
-vibe-deploy init
-```
-
-Use `--cwd` if you are running from elsewhere.
-
-### "vibe.config.ts is inconsistent"
-
-A service is selected but its configuration block is missing - for example
-`services.email: "resend"` with no `email` block.
-
-```bash
-vibe-deploy init          # regenerate the blocks
-vibe-deploy init --force  # start from scratch
-```
-
-### "Could not read vibe.config.ts"
-
-The default export is not a plain object literal. The loader handles
-`export default {…}`, `export default defineConfig({…})` and
-`const config = {…}; export default config` - but not computed values or
-imports that affect the object.
-
-Simplify it, rename it to `vibe.config.json`, or regenerate with
-`vibe-deploy init --force`.
-
-### "env.public must not contain secret-looking keys"
-
-Exactly what it says: `vibe.config.ts` is committed to git, so the schema
-refuses to hold anything secret-shaped. Real secrets belong in the credential
-store, and `vibe-deploy deploy` pushes them to Vercel for you.
-
----
+| Message | Cause → fix |
+| --- | --- |
+| `This project is not configured for vibe-deploy` | No `vibe.config.ts` here: `vibe-deploy init`, or pass `--cwd <path>`. |
+| `vibe.config.ts is invalid` | Schema errors, listed by path. `env.public must not contain secret-looking keys …` and `… looks like a live credential` mean a secret was put in a committed file: use `vibe-deploy secrets set KEY` and a `secrets` entry instead. `vibe-deploy init --force` regenerates the file. |
+| `vibe.config.ts is inconsistent` | Cross-field problems, listed - e.g. `services.email` is `"resend"` with no `email` block, Drizzle without a database, a backend without GitHub, `payments.stripe.app` set to `"backend"` with no backend, an unknown `{{placeholder}}`. Fix them, or run `vibe-deploy init`. |
+| `Could not read vibe.config.ts` | The default export is not a plain object literal. Supported: `export default {…}`, `export default defineConfig({…})`, `const config = {…}; export default config`. Simplify it, use `vibe.config.json`/`.mjs`, or `vibe-deploy init --force`. |
 
 ## Deployment
 
-### "Missing credentials"
+| Message | Cause → fix |
+| --- | --- |
+| `Missing credentials` | An enabled provider is not configured on this machine: `vibe-deploy setup`. `deploy --dry-run` still shows the plan and what is missing. |
+| `Some secrets for this project are not set on this computer` | `vibe-deploy secrets set <KEY>` for each one listed. |
+| `Private information would be pushed to GitHub` | The privacy check found secrets or private files; nothing was pushed. See [SECURITY.md](SECURITY.md#the-privacy-gate). |
+| `The privacy check could not read this repository` | git failed or timed out listing files or reading history, so the check stopped rather than pass. Run `git status` and `git fsck`, then `vibe-deploy privacy`. |
+| `… file(s) were not checked for secrets and will be pushed as they are:` (warning) | Listed files were too large (over 2 MB), binary or unreadable. Check them yourself, or add them to `.gitignore`. |
+| `Git has no commit identity configured` | `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`. |
+| `Not on the production branch` | A production deploy from a branch other than `github.defaultBranch`, declined or non-interactive. Switch to that branch (and merge), set `github.defaultBranch`, or `vibe-deploy deploy --preview`. |
+| `Repository <owner>/<repo> is not reachable` | `origin` points at a repository your token cannot see. Check `git remote -v` and the token's access. |
+| `Repository <owner>/<repo> does not exist` | `github.createIfMissing` is false. Create it on GitHub, or set that to true. |
+| `git push failed` | Usually the remote has commits you do not: `git pull --rebase origin <branch>`, then deploy. Otherwise check write access. |
+| `Build failed` | Local Vercel CLI build failed; the last 40 lines are printed. Reproduce with `npm run build`. A common cause is code reading an env var at module scope that is not set at build time. |
+| `vercel pull failed` | The project or scope is out of reach. Run `vercel pull --yes` for the full output. |
+| `Deployment failed` | `vercel deploy --prebuilt` failed; read the output above. |
+| `Vercel deployment error` / `Vercel deployment canceled` | The build on Vercel failed; open the printed inspector URL. `vibe-deploy env` shows which variables it should have. |
+| `Timed out waiting for the Vercel build` / `Timed out waiting for the Render deploy` | Not a network problem: vibe-deploy stopped waiting (20 / 30 minutes), but the build or release may still finish. Check the dashboard; deploy again if it failed. |
+| `Cannot deploy without a build source` | No Vercel CLI and no GitHub repository: `npm i -g vercel`, or enable GitHub. |
+| `Could not verify the deployment: …` (warning) | The deploy worked, but neither `healthCheckPath` (`init` writes `/` for a static site) nor `/` answered successfully. Open the URL and check Vercel's runtime logs. |
+| `Could not verify the backend: …` (warning) | The backend did not answer its `healthCheckPath` (with none set: answered nothing below 500 at `/`). Read the Render logs. |
+| `<KEY> uses {{backend.url}}, which is not known yet` | The backend does not exist yet (a backend setting cannot use its own address on the first deploy). Deploy again. |
+| `The new version is built but not live yet` | Production was rolled back, so Vercel no longer moves it to new deployments, and promoting this one failed. `npx vercel promote <deployment-id>` (printed), or Vercel dashboard → Deployments → the newest → Promote. |
 
-An enabled provider has no credentials on this machine.
+## Rollback
 
-```bash
-vibe-deploy setup
-```
+| Message | Cause → fix |
+| --- | --- |
+| `Nothing to roll back yet` | No deployment recorded in `.vibe-deploy/state.json` (another folder or computer, or never deployed). Roll back in the Vercel / Render dashboard instead. |
+| `Nothing to roll back to` | No earlier successful production version (or the `--to` id is unknown, not production, or already live). Fix and `vibe-deploy deploy`. |
+| `Rollback needs your confirmation` | Non-interactive run (`--json`, CI, no TTY) without `--yes`. Add `--yes`, or run `--dry-run` first. |
+| `Rollback failed: the website could not go back` | Vercel refused. On Hobby only the deployment just before the current one is allowed (leave `--to` out); a 409 means another rollback or promotion is running, so wait a minute. The fix list says what was already done. |
+| `Rollback failed: the backend could not go back` / `Render deploy … failed` | The old build is no longer kept, or it did not start. Read the Render logs at the printed link. |
+| `Database restore needs explicit confirmation` | `--database` without a terminal: add `--yes --confirm-database-restore`. |
+| `No database backup to restore` | No production backup recorded, or its Neon branch was deleted. Use Neon's history restore (console → branch → Backup & Restore), or leave `--database` out. |
+| `This backup cannot be restored safely by vibe-deploy` | The backup does not record the migrations before it. Restore by hand with the printed `neonctl` command, then delete `migrations` from `.vibe-deploy/state.json`. |
+| `Database restore failed` | Neon refused or did not finish (see the reason). Retry `vibe-deploy rollback --database`, or the printed `neonctl branches restore` command. |
 
-`vibe-deploy deploy --dry-run` still works and will show you the full plan
-plus exactly what is missing.
+## Render
 
-### "Git has no commit identity configured"
-
-```bash
-git config --global user.name "Your Name"
-git config --global user.email "you@example.com"
-```
-
-### "git push failed"
-
-Usually the remote has commits you do not:
-
-```bash
-git pull --rebase origin main
-vibe-deploy deploy
-```
-
-Otherwise check you have write access: `git remote -v`, then confirm the
-repository in GitHub.
-
-### "Build failed"
-
-The last 40 lines of build output are printed. Reproduce locally:
-
-```bash
-npm run build
-```
-
-Most common causes: a TypeScript error, a missing dependency, or code that
-reads an environment variable at module scope which is not set at build time.
-For the last one, read it inside a function instead.
-
-### "vercel pull failed"
-
-The linked project is out of sync, or the token lost access to the scope. Try:
-
-```bash
-npx vercel pull --yes
-```
-
-The full output will name the cause. If the project was deleted in the
-dashboard, remove `.vibe-deploy/state.json` and re-deploy to create a new one.
-
-### "Vercel deployment error"
-
-The remote build failed. The inspector URL is printed - open it for the full
-log. Check that the environment variables arrived:
-
-```bash
-vibe-deploy env
-```
-
-### Deployment succeeded but "Could not verify the deployment"
-
-The deploy worked; the health check did not answer. Either your app has no
-`/api/health` route (harmless - set `healthCheckPath` in `vibe.config.ts` or
-ignore the warning), or it is returning an error.
-
-```bash
-vibe-deploy status
-```
-
-Then open the URL in a browser and check the runtime logs in Vercel.
-
----
+| Message | Cause → fix |
+| --- | --- |
+| `A persistent disk needs a paid Render plan` / `A pre-deploy command needs a paid Render plan` | Set `backend.render.plan` to `"starter"` or larger, or remove the disk / move the command to the end of `buildCommand`. |
+| `Render needs payment details for this plan` | Add a payment method in Render, or use the free plan (no disk). |
+| `Render could not create the service` | Often Render cannot see the repository: connect GitHub at <https://dashboard.render.com/u/settings#git-providers> and allow it. |
+| `The backend needs a GitHub repository to build from` | Set `services.github: true`. |
+| `Render deploy build failed` / `pre deploy failed` / `update failed` | Build, pre-deploy command (often migrations; the previous version keeps running) or start/health check failed. Read the logs at the printed link. A health check path that returns 404 fails every deploy: set `backend.render.healthCheckPath` to a route the app has, or remove it (Render then checks the port) - see [PROVIDERS.md](PROVIDERS.md#how-a-project-is-detected). |
+| `The backend build installs no PostgreSQL driver …` (dry run, Final Check) | The app would crash on its first query (`No module named 'psycopg2'`). Install the requirements file the warning names, or add `psycopg[binary]` to `requirements.txt`. |
+| `database.neon.urlScheme is not set …` (dry run, Final Check) | SQLAlchemy reads Neon's `postgresql://` as a driver the backend may not install. Set the scheme the warning names - see [PROVIDERS.md](PROVIDERS.md#python-backends-sqlalchemy). |
+| `<KEY> is not set: the backend's default … is a placeholder …` / `… does not start without it` (dry run) | Add `{ key: "<KEY>", app: "backend" }` to `secrets`, then `vibe-deploy secrets set <KEY>`. |
+| `The backend reads CORS_ORIGINS, which nothing sets …` / `The website reads VITE_API_BASE_URL, which nothing sets …` (dry run) | Add the line the warning prints to `env.backend` / `env.public` - see [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#connecting-the-website-and-the-backend). |
+| `SettingsError: error parsing value for field "cors_origins"` (Render logs) | pydantic-settings reads `list[...]` fields as JSON. Use `CORS_ORIGINS: '["{{web.url}}"]'`, not a bare URL. |
 
 ## Database
 
-### "Neon database provisioning failed - Invalid Neon API key"
-
-```bash
-vibe-deploy setup --only neon --reconfigure
-```
-
-Get a fresh key from
-<https://console.neon.tech/app/settings/api-keys>.
-
-### "Neon project has no branches" / "has no databases"
-
-The project exists but is empty or still initialising. Open the Neon console
-and check its state. If it was created by hand, make sure the branch and
-database names match `vibe.config.ts` (`main` and `neondb` by default).
-
-### "This migration contains destructive statements"
-
-Working as designed. The offending statements are listed with the file they
-came from. Your options:
-
-- **Edit the schema** to avoid the loss - rename in two steps (add the new
-  column, backfill, drop the old one in a later deploy) rather than in one.
-- **Accept it** by confirming at the prompt.
-- **Non-interactively**: `vibe-deploy deploy --force`. Only do this when you
-  are certain the data is expendable.
-
-Declining leaves the database untouched.
-
-### "drizzle-kit generate failed"
-
-A schema error. Reproduce it directly:
-
-```bash
-npx drizzle-kit generate --config drizzle.config.ts
-```
-
-### Migrations are skipped
-
-Three reasons, each reported by name: migrations are disabled in
-`vibe.config.ts`, there is no `drizzle.config.ts`, or `drizzle-kit` is not a
-project dependency.
-
-```bash
-npm install -D drizzle-kit
-```
-
-### "too many connections"
-
-You are using the direct connection string at runtime. Serverless functions
-need the pooled one. Check `database.neon.pooled` is `true` (the default) and
-that your app reads `DATABASE_URL`, not `DATABASE_URL_UNPOOLED` - the latter
-exists for migrations.
-
----
+| Message | Cause → fix |
+| --- | --- |
+| `Neon branch "<name>" does not exist` | Create it in the Neon console, or set `database.neon.branch` to an existing branch. |
+| `Neon project has no branches` / `Neon branch has no databases` | The project is empty or still initialising; check it in the Neon console. |
+| `Neon could not create the preview branch "<name>": branch limit reached` | The Neon plan's branches-per-project limit. Delete unused branches (Neon console → project → Branches), or set `database.neon.previewBranch: false` (previews and `env pull` then use production). |
+| `Neon preview branch "<name>" is not set up yet` (from `env`) | The preview branch is created by a deploy: `vibe-deploy deploy`, or `previewBranch: false`. |
+| `The preview database is not available` | A preview deploy found no preview-branch URL to migrate, and stopped rather than migrate production. Deploy again, or set `previewBranch: false`. |
+| `This migration contains destructive statements:` | Working as designed. Type `DELETE PRODUCTION DATA` (`DELETE PREVIEW DATA` on a preview deploy) to proceed, pass `--force` non-interactively, or change the schema (e.g. rename in two deploys: add and backfill, then drop). Declining ends with `Deployment stopped before the database was modified`. |
+| `Database backup failed - nothing was migrated` | The Neon backup branch taken before migrating could not be created, so no migration ran. Retry; at the plan's branch limit, delete unused branches (Neon console → project → Branches); or set `migrations.backup: false`. |
+| `Could not delete the older backup branch "<name>"` (warning) | Retention could not delete an old backup (e.g. it now has a child branch). It stays recorded and is retried after the next backup; delete it in the Neon console if unneeded. |
+| `drizzle-kit generate failed` | A schema error: `npx drizzle-kit generate --config drizzle.config.ts`. |
+| `Database migration failed` | The output names the failing statement. The database may be partly migrated; fix and redeploy. |
+| `Migrations are disabled in vibe.config.ts.` / `No drizzle.config.ts found …` / `drizzle-kit is not a dependency …` | Migrations skipped. For the last: `npm install -D drizzle-kit`. |
+| `No Prisma schema found …` / `prisma is not a dependency …` | Migrations skipped. Put the schema where Prisma looks (or set `migrations.configPath`); `npm install -D prisma`. |
+| `This Prisma schema is not for PostgreSQL` | `migration_lock.toml` or the datasource names another database (mysql, sqlite…); Neon is Postgres. Set `provider = "postgresql"`, move the old migrations folder aside, run `npx prisma migrate dev --name init` on your computer, commit. |
+| `A Prisma migration failed earlier, so no migration can run` | `_prisma_migrations` has a migration that started and never finished. Undo or finish its changes by hand, then on your computer, with `DATABASE_URL` set to that database's direct URL: `npx prisma migrate resolve --rolled-back "<name>"` (undone) or `--applied "<name>"` (finished). Deploy again. |
+| `… changed after the newest migration` (warning) / `No Prisma migrations in …` (warning) | A model may have changed with no migration made; a deploy applies committed migrations only. `npx prisma migrate dev --name <change>` on your computer, commit, deploy. |
+| `Prisma reads DIRECT_URL, which this deploy does not set` (dry-run warning) | Set `database.neon.variables` to the names in the message, or re-run `vibe-deploy init`. |
+| `too many connections` (from Postgres, in your app) | The app uses the direct URL at runtime. Read `DATABASE_URL` (pooled when `database.neon.pooled` is true, the default), not `DATABASE_URL_UNPOOLED`. |
 
 ## Stripe
 
-### "A webhook endpoint exists for this URL, but its signing secret is not on this machine"
+| Message | Cause → fix |
+| --- | --- |
+| `A webhook endpoint exists for this URL, but its signing secret is not on this machine.` | Stripe reveals a signing secret only at creation. Recreating gives a new secret; keeping the endpoint leaves `STRIPE_WEBHOOK_SECRET` unchanged. |
+| `The webhook endpoint was recreated elsewhere …` | Another machine or the dashboard replaced the endpoint; recreate it here to get a matching secret. |
+| `Deployment URL is not known yet - skipping webhook configuration this run …` | The next deploy sets the webhook up. |
+| `Skipped creating … in Stripe live mode (not confirmed).` | Live-mode creation needs a yes, or `--yes`/`--force` non-interactively. |
+| Webhook signature verification fails (in your app) | Verify against the **raw** request body; see `examples/demo-saas/app/api/stripe/webhook/route.ts`. |
 
-Stripe reveals a signing secret only once, at creation, and has no API to read
-it back. If you deployed from a different machine, or cleared your credentials,
-we no longer have it - and without it your app cannot verify webhooks.
-
-Answering **yes** deletes the endpoint and creates an equivalent one, giving a
-fresh secret. No events are lost: Stripe retries failed deliveries.
-
-Answering no keeps the endpoint and leaves `STRIPE_WEBHOOK_SECRET` unchanged.
-
-### Duplicate products or prices
-
-Should not happen: products carry a `vibe_deploy_key` metadata tag and prices
-are matched on amount, currency and interval. If you created products by hand
-and want them adopted, add the metadata key in the Stripe dashboard, or set
-`createProducts: false` and reference price ids directly.
-
-### Webhook events arrive but signature verification fails
-
-Verify against the **raw** request body. Parsing the JSON first changes the
-bytes and every check fails. See
-`examples/demo-saas/app/api/stripe/webhook/route.ts`.
-
----
+Products are matched by their `vibe_deploy_key` metadata, prices by amount,
+currency and interval. To adopt products made by hand, add that metadata key
+in the Stripe dashboard.
 
 ## Storage
 
-### "R2 bucket exists but is not accessible"
-
-The name is taken within your account by a bucket your token cannot reach, or
-the token's permissions are too narrow. Either widen the token, or set
-`storage.r2.bucket` to a bucket you own.
-
-### Uploads work but files are not reachable
-
-A private bucket is the default, so objects are served through short-lived
-signed URLs rather than public links. To make a bucket public, set
-`storage.r2.publicAccess: "public"`. Without a Cloudflare API token stored,
-you will be given the one manual dashboard step to take.
-
----
+| Message | Cause → fix |
+| --- | --- |
+| `R2 bucket "<name>" exists but is not accessible` | The token cannot reach it. Widen the token, or set `storage.r2.bucket` to a bucket you own. |
+| `R2 bucket "<name>" does not exist` | `storage.r2.createIfMissing` is false. Create it, or set that to true. |
+| `Could not enable the managed public URL automatically.` | No Cloudflare API token stored (or it lacks access). Follow the printed dashboard step, then set `storage.r2.publicUrl`. |
 
 ## Environment variables
 
-### "A server-only secret is about to be exposed to the browser"
+Rules: [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#secrets-never-get-a-public-prefix).
 
-A `sensitive` variable carries a `NEXT_PUBLIC_` (or `VITE_`, `PUBLIC_`,
-`REACT_APP_`) prefix. Next.js inlines those into the client bundle, so the
-secret would be served to every visitor permanently.
+| Message | Cause → fix |
+| --- | --- |
+| `A server-only secret is about to be exposed to the browser. …` | A sensitive variable has a public prefix. Rename it without the prefix. |
+| `Client-exposed variable has a secret-looking name.` | Move the value to a server-only variable. |
+| `Client-exposed variable holds what looks like a <kind>. …` | The value is a credential, whatever the name says. Move it to a server-only variable, and rotate it if it was ever deployed. |
+| `Required environment variable is missing.` | A name in `env.required` is supplied by nothing: enable its provider, add a secret, or add it to `env.public`. |
+| `git does not ignore .env.local - refusing to write secrets.` | Add `.env.local` to `.gitignore` (and remove any `!.env.local` rule), then `env pull` again. Outside a git repository the message is `.gitignore does not cover .env.local`. |
+| `.env.local is tracked by git, so .gitignore does not apply to it - refusing …` | `git rm --cached .env.local` (the file stays on disk), commit, and rotate any secret it ever held. |
+| `.env.local is a symbolic link - refusing …` | Writing through it would put secrets wherever it points. Delete the link. |
+| `Nothing to pull - no services have been provisioned yet.` / `No variables yet …` | Run `vibe-deploy deploy` (or `deploy --provision-only`, which skips the build). |
 
-Rename it without the public prefix. The only Stripe value that belongs in the
-browser is the publishable key.
+## Resources and state
 
-### `vibe-deploy env` shows nothing
-
-Nothing has been provisioned yet. Run `vibe-deploy deploy` (or
-`vibe-deploy deploy --provision-only` to set everything up without building).
-
-### ".gitignore does not cover .env.local - refusing to write secrets"
-
-`env pull` will not write real secrets into a file git could commit. Add
-`.env.local` to `.gitignore` and retry.
-
----
-
-## Idempotency
-
-### A duplicate resource appeared
-
-Please report it - this is a bug. As a workaround, pin the existing resource
-in `vibe.config.ts` (`database.neon.projectId`, `storage.r2.bucket`,
-`github.repository`) so the lookup cannot miss.
-
-### I deleted a resource in a dashboard and now deploys fail
-
-`.vibe-deploy/state.json` still records the old id. Delete the file and
-re-deploy; everything is looked up by name again and recreated as needed.
-
-```bash
-rm -rf .vibe-deploy
-vibe-deploy deploy
-```
-
----
+A resource recorded in `.vibe-deploy/state.json` but deleted in a dashboard is
+looked up by name again and recreated as needed; for GitHub, fix the `origin`
+remote. A duplicate resource is a bug - please report it. As a workaround,
+pin the existing one: `database.neon.projectId`, `storage.r2.bucket`,
+`github.repository`.
 
 ## Non-interactive / CI
 
-### "Cannot prompt for X in non-interactive mode"
+| Message | Cause → fix |
+| --- | --- |
+| `Cannot prompt for "<question>" in non-interactive mode` | Running with `--yes`/`--json`, no TTY, `CI=true` or `VIBE_DEPLOY_NON_INTERACTIVE=1`, and the value has no default. Set the named variable - see [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#answers-to-setup-prompts). |
+| `Refusing to perform a destructive action in non-interactive mode.` | `--yes` does not authorise data loss. Re-run interactively, or pass `--force`. In GitHub Actions: run that deploy from your computer. |
 
-`--yes` was passed (or stdin is not a TTY, or `CI=true`) and a value has no
-default. Supply it through the matching environment variable - see the table
-in [SETUP.md](SETUP.md#non-interactive-setup-ci).
+## GitHub Actions (`vibe-deploy ci`)
 
-### "Refusing to perform a destructive action in non-interactive mode"
-
-Intentional. `--yes` does not authorise data loss. Re-run interactively, or
-pass `--force` if you are certain.
+| Message | Cause → fix |
+| --- | --- |
+| `Uploading credentials to GitHub needs your confirmation` | `vibe-deploy ci` could not ask (no terminal, `--json`). Run it in a terminal, or pass `--yes`. |
+| `Could not upload the GitHub Actions secret` | Your GitHub token cannot manage the repository's secrets: classic tokens need `repo`, fine-grained ones *Secrets: Read and write*. `vibe-deploy credentials --add github`, or `gh auth refresh -s repo`. |
+| `.github/workflows/vibe-deploy.yml already exists and is different` | Not overwritten. `vibe-deploy ci --force` replaces it. |
+| `Could not tell where GitHub Actions should install vibe-deploy from` | This vibe-deploy is not a git checkout with a GitHub remote. Pass `--tool-source git+https://github.com/<owner>/<repo>.git#<commit>`. |
+| `vibe-deploy's commit … is not on its remote yet` | Push vibe-deploy's own repository, or the job's *Install vibe-deploy* step fails. |
+| `Some credentials cannot be used from GitHub Actions` | E.g. Vercel connected through `vercel login`, which works on your computer only. Reconnect it with a token: `vibe-deploy credentials --add vercel`. |
+| `refusing to allow an OAuth App to create or update workflow` (git push) | Pushing `.github/workflows/` needs the `workflow` scope: `gh auth refresh -s workflow`, or a token with it. |
+| *Install vibe-deploy* fails with `Repository not found` / `Authentication failed` | The vibe-deploy repository is private: see [SETUP.md](SETUP.md#deploying-from-github-actions) (*Private vibe-deploy repository*). |
+| `VIBE_DEPLOY_CREDENTIALS is not a valid credential bundle` | The secret was edited by hand or cut short. `vibe-deploy ci --refresh`. |
+| `Credentials cannot be changed in CI` | The job tried to save a credential (a deploy step, `credentials --add/--remove`, `secrets set/remove`). Make the change on your computer, then `vibe-deploy ci --refresh`. |
+| `Roll back from your computer, not from CI` | `vibe-deploy rollback` needs your `.vibe-deploy/state.json`. Run it on your computer, or use the Vercel / Render dashboard. |
+| `The Stripe webhook endpoint does not exist yet` / `The Stripe webhook's signing secret in VIBE_DEPLOY_CREDENTIALS does not match the endpoint` | CI never creates or recreates the webhook. `vibe-deploy deploy` on your computer, then `vibe-deploy ci --refresh`, then re-run the job. |
+| `The schema has changes with no committed migration` | `drizzle-kit generate` made a file on the runner. Run it on your computer, commit the files, push. |
+| `Could not read which migrations the database already has` (warning) | Every migration file is then checked as new, so an old destructive one stops the job. Check the database is reachable; run the deploy from your computer meanwhile. |
+| `The credentials GitHub Actions uses … are out of date` (warning) | A value CI has a copy of changed on your computer since the upload. `vibe-deploy ci --refresh`. |
 
 ---
 
@@ -400,5 +204,4 @@ vibe-deploy status --json
 vibe-deploy deploy --dry-run --debug
 ```
 
-The last deployment's full log - already masked - is at
-`.vibe-deploy/last-deploy.log`. It is safe to share.
+The last deployment's log, already masked, is `.vibe-deploy/last-deploy.log`.

@@ -16,20 +16,29 @@ import { join } from 'node:path';
 import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
-import type { VibeConfig } from '../config/schema.js';
+import { migratesPreviewBranch, type VibeConfig } from '../config/schema.js';
 import { GITIGNORE_ENTRIES, ensureGitignore } from '../config/generate.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import type { ProviderId } from '../credentials/types.js';
 import { readState } from '../deployment/state.js';
 import type { ProjectAnalysis } from '../detection/requirements.js';
 import { analyzeSqlFiles } from '../migrations/safety.js';
-import { detectDrizzle, pendingMigrations, readMigrationFiles } from '../migrations/drizzle.js';
+import { detectDrizzle, pendingMigrations, drizzleRoot, readMigrationFiles } from '../migrations/drizzle.js';
+import {
+  detectPrisma,
+  prismaProviderProblem,
+  prismaRoot,
+  prismaVariableWarning,
+  readPrismaMigrations,
+  schemaNewerThanMigrations,
+} from '../migrations/prisma.js';
 import { enabledProviders, getProvider } from '../providers/registry.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { hasCommand, run, runCapture } from '../utils/exec.js';
 import { readText } from '../utils/fs.js';
 import { readGitState } from '../utils/git.js';
 import { inspectAnalytics, manualInstructions } from '../analytics/vercel-analytics.js';
+import { backendDatabaseWarnings, backendSettingsWarnings, configuredNames } from '../deployment/backend-checks.js';
 import { blank, say } from './shared.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -64,6 +73,8 @@ export interface PreflightReport {
 export interface PreflightOptions {
   /** Call each provider's validate() (network). Default true. */
   live?: boolean;
+  /** The deploy being checked. A preview deploy migrates the Neon preview branch. Default production. */
+  target?: 'production' | 'preview';
 }
 
 // ---------------------------------------------------------------------------
@@ -277,28 +288,94 @@ async function serviceChecks(config: VibeConfig, live: boolean): Promise<Preflig
   return checks;
 }
 
-async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<PreflightCheck[]> {
+async function databaseChecks(
+  projectRoot: string,
+  config: VibeConfig,
+  target: 'production' | 'preview',
+): Promise<PreflightCheck[]> {
   if (config.services.database !== 'neon') return [];
   const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok' }];
-
-  if (config.services.orm !== 'drizzle') return checks;
-
-  const drizzle = await detectDrizzle(projectRoot, config);
-  if (!drizzle.configPath || !drizzle.hasDrizzleKit) {
+  // The backend must install a PostgreSQL driver and name it in the URL.
+  for (const warning of await backendDatabaseWarnings(projectRoot, config)) {
     checks.push({
       group: 'Database',
-      label: 'Database updates',
+      label: 'Backend database driver',
       status: 'warn',
-      detail: "Your database won't be updated automatically (Drizzle isn't fully set up in this project).",
-      technical: !drizzle.configPath ? 'No drizzle.config.ts found.' : 'drizzle-kit is not a dependency.',
+      detail: warning,
     });
-    return checks;
   }
 
-  const files = drizzle.migrationsDir ? await readMigrationFiles(projectRoot, drizzle.migrationsDir) : [];
+  if (config.services.orm === 'none') return checks;
+
+  let files: Array<{ path: string; sql: string }>;
+  if (config.services.orm === 'prisma') {
+    const prisma = await detectPrisma(projectRoot, config);
+    if (!prisma.schemaPath || !prisma.hasPrismaCli) {
+      checks.push({
+        group: 'Database',
+        label: 'Database updates',
+        status: 'warn',
+        detail: "Your database won't be updated automatically (Prisma isn't fully set up in this project).",
+        technical: !prisma.schemaPath ? 'No Prisma schema found.' : 'prisma is not a dependency.',
+      });
+      return checks;
+    }
+    const problem = prismaProviderProblem(prisma);
+    if (problem) {
+      checks.push({
+        group: 'Database',
+        label: 'Database type',
+        status: 'fail',
+        detail: "Your Prisma schema is set up for a different kind of database, so its updates can't run on Neon (PostgreSQL).",
+        technical: problem,
+      });
+      return checks;
+    }
+    const root = await prismaRoot(projectRoot, config);
+    const prismaFiles = prisma.migrationsDir ? await readPrismaMigrations(root, prisma.migrationsDir) : [];
+    const variables = prismaVariableWarning(prisma, config);
+    if (variables) {
+      checks.push({
+        group: 'Database',
+        label: 'Database address names',
+        status: 'warn',
+        detail: "Your app looks for its database address under a name I don't set yet.",
+        technical: variables,
+      });
+    }
+    if (prismaFiles.length === 0 || (await schemaNewerThanMigrations(root, prisma, prismaFiles))) {
+      checks.push({
+        group: 'Database',
+        label: 'Database changes saved',
+        status: 'warn',
+        detail:
+          prismaFiles.length === 0
+            ? 'Your app has no saved database changes (Prisma migrations) yet. Ask your AI assistant to run "npx prisma migrate dev --name init" and commit the result.'
+            : 'Your database design changed after the last saved database change. If you changed a model, ask your AI assistant to run "npx prisma migrate dev" and commit the result.',
+        technical: `${prisma.schemaPath} vs ${prisma.migrationsDir}/`,
+      });
+    }
+    files = prismaFiles;
+  } else {
+    const drizzle = await detectDrizzle(projectRoot, config);
+    if (!drizzle.configPath || !drizzle.hasDrizzleKit) {
+      checks.push({
+        group: 'Database',
+        label: 'Database updates',
+        status: 'warn',
+        detail: "Your database won't be updated automatically (Drizzle isn't fully set up in this project).",
+        technical: !drizzle.configPath ? 'No drizzle.config.ts found.' : 'drizzle-kit is not a dependency.',
+      });
+      return checks;
+    }
+    files = drizzle.migrationsDir ? await readMigrationFiles(await drizzleRoot(projectRoot, config), drizzle.migrationsDir) : [];
+  }
+
   const state = await readState(projectRoot);
-  // Same rule as the deploy: only files not applied yet are checked.
-  const pending = pendingMigrations(files, state.migrations);
+  // Same rule as the deploy: only files not applied yet (to the database this
+  // deploy migrates) are checked.
+  const previous = migratesPreviewBranch(config, target) ? state.neon?.previewMigrations : state.migrations;
+  const pending = pendingMigrations(files, previous);
   const analysis = analyzeSqlFiles(pending);
   const alreadyApplied = files.length > 0 && pending.length === 0;
 
@@ -321,8 +398,15 @@ async function databaseChecks(projectRoot: string, config: VibeConfig): Promise<
   return checks;
 }
 
-async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
+async function securityChecks(projectRoot: string, config: VibeConfig, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
   const checks: PreflightCheck[] = [];
+  // Names vibe.config.ts already supplies, and required backend settings
+  // (reported on their own below, with what to do), are not "unmanaged".
+  const configured = configuredNames(config);
+  const settingWarnings = await backendSettingsWarnings(projectRoot, config);
+  const required = new Set(analysis.requiredSettings.map((setting) => setting.key));
+  const reported = new Set(settingWarnings.map((warning) => warning.key));
+  const unmanaged = analysis.unmanagedEnvVars.filter((name) => !configured.has(name) && !required.has(name) && !reported.has(name));
 
   const gitignore = (await readText(join(projectRoot, '.gitignore'))) ?? '';
   const missingIgnores = GITIGNORE_ENTRIES.filter((entry) => entry.startsWith('.env') && !gitignore.includes(entry));
@@ -363,14 +447,18 @@ async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): P
     checks.push({ group: 'Security', label: 'Secrets not committed', status: 'ok' });
   }
 
-  if (analysis.unmanagedEnvVars.length > 0) {
+  for (const warning of settingWarnings) {
+    checks.push({ group: 'Security', label: `${warning.key} not set`, status: 'warn', detail: warning.message });
+  }
+
+  if (unmanaged.length > 0) {
     checks.push({
       group: 'Security',
       label: 'Production variables configured',
       status: 'warn',
-      detail: `Your app also uses ${analysis.unmanagedEnvVars.length} setting${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} I can't create (${analysis.unmanagedEnvVars.slice(0, 4).join(', ')}${analysis.unmanagedEnvVars.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} won't work until ${analysis.unmanagedEnvVars.length === 1 ? "it's" : "they're"} added. List ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} under "secrets" in vibe.config.ts and I'll ask for the value${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} on the next deploy.`,
+      detail: `Your app also uses ${unmanaged.length} setting${unmanaged.length === 1 ? '' : 's'} I can't create (${unmanaged.slice(0, 4).join(', ')}${unmanaged.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${unmanaged.length === 1 ? 'it' : 'them'} won't work until ${unmanaged.length === 1 ? "it's" : "they're"} added. List ${unmanaged.length === 1 ? 'it' : 'them'} under "secrets" in vibe.config.ts and I'll ask for the value${unmanaged.length === 1 ? '' : 's'} on the next deploy.`,
     });
-  } else {
+  } else if (settingWarnings.length === 0) {
     checks.push({ group: 'Security', label: 'Production variables configured', status: 'ok' });
   }
   return checks;
@@ -458,8 +546,8 @@ export async function runPreflight(
     ...(await projectChecks(projectRoot, config, analysis)),
     ...(await serviceChecks(config, options.live ?? true)),
     ...unmetNeeds(config, analysis),
-    ...(await databaseChecks(projectRoot, config)),
-    ...(await securityChecks(projectRoot, analysis)),
+    ...(await databaseChecks(projectRoot, config, options.target ?? 'production')),
+    ...(await securityChecks(projectRoot, config, analysis)),
     ...(await buildChecks(projectRoot, config, analysis)),
   ];
   const blockers = checks.filter((check) => check.status === 'fail');

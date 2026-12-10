@@ -13,7 +13,9 @@ import { join } from 'node:path';
 import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
 import { slugify } from '../utils/slug.js';
 import type { VibeConfig } from '../config/schema.js';
+import { parseDatasource } from '../migrations/prisma.js';
 import { FRONTEND_DIRS, PYTHON_DATABASE_PACKAGES, detectBackend, type DetectedBackend } from './backend.js';
+import { detectWiring, websiteHealthPath, type EnvWiring } from './wiring.js';
 
 export interface PackageJson {
   name?: string;
@@ -74,6 +76,12 @@ export interface DetectionResult {
   webRoot: string | null;
   /** Which deployed app talks to the database. */
   databaseApp: 'web' | 'backend' | 'both';
+  /** Which deployed app uses each service, from where its package was found. */
+  serviceApps: Record<'payments' | 'storage' | 'email', 'web' | 'backend' | 'both'>;
+  /** The path probed after a website deploy ("/" for a static site). */
+  webHealthCheckPath: string;
+  /** Website <-> backend address settings, when the project has both. */
+  wiring: EnvWiring;
 }
 
 function allDependencies(packageJson: PackageJson | null): Record<string, string> {
@@ -181,7 +189,19 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
         ? 'drizzle/'
         : null;
   push('drizzle', 'Drizzle ORM', drizzleDep ? `package.json (${drizzleDep})` : drizzleConfig);
-  push('prisma', 'Prisma', hasDependency(deps, 'prisma', '@prisma/client') ? 'package.json' : null);
+  const prismaDep = hasDependency(deps, 'prisma', '@prisma/client');
+  const prismaSchema = (await pathExists(join(projectRoot, 'prisma/schema.prisma')))
+    ? 'prisma/schema.prisma'
+    : (await pathExists(join(projectRoot, 'schema.prisma')))
+      ? 'schema.prisma'
+      : null;
+  push('prisma', 'Prisma', prismaDep ? `package.json (${prismaDep})` : prismaSchema);
+  // A schema for another database (SQLite, MySQL...) cannot be migrated on Neon.
+  const prismaProvider = prismaSchema ? parseDatasource((await readText(join(projectRoot, prismaSchema))) ?? '')?.provider : null;
+  const prismaOnPostgres = !prismaProvider || prismaProvider === 'postgresql' || prismaProvider === 'postgres';
+  // With both ORMs present, the one with committed migrations is the one in use.
+  const drizzleMigrations = (await listDir(join(projectRoot, 'drizzle'))).some((name) => name.endsWith('.sql'));
+  const prismaMigrations = (await listDir(join(projectRoot, 'prisma', 'migrations'))).length > 0;
 
   const neonDep = hasDependency(deps, '@neondatabase/serverless', 'neon');
   push('neon', 'Neon driver', neonDep ? `package.json (${neonDep})` : null);
@@ -249,6 +269,7 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
   // --- Website in a subfolder (frontend/, web/, client/) --------------------
   let webRoot: string | null = null;
   let webUsesDatabase = jsDatabase;
+  let webOrm: VibeConfig['services']['orm'] = 'none';
   if (!rootHasWebsite && !options.nested) {
     for (const dir of FRONTEND_DIRS) {
       if (!(await pathExists(join(projectRoot, dir, 'package.json')))) continue;
@@ -262,6 +283,7 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
         if (found.present && found.id !== 'git') mark(found.id, `${dir}/${found.evidence ?? ''}`);
       }
       webUsesDatabase = ['postgres', 'neon', 'drizzle', 'prisma'].some((id) => web.signals.find((s) => s.id === id)?.present);
+      webOrm = web.suggestion.orm;
       break;
     }
   }
@@ -283,6 +305,8 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     },
   );
 
+  // What the website's own code uses, before backend packages are added.
+  const webUses = { stripe: has('stripe'), s3: has('s3'), resend: has('resend') };
   const python = new Set(backend?.pythonPackages ?? []);
   const pyEvidence = (name: string) => `${backend?.rootDirectory ? `${backend.rootDirectory}/` : ''}${backend?.manifest} (${name})`;
   const pyDatabase = PYTHON_DATABASE_PACKAGES.find((name) => python.has(name));
@@ -297,19 +321,44 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
   const hosting: DetectionResult['hosting'] = rootHasWebsite || webRoot || !backend ? 'vercel' : 'none';
   const databaseApp: DetectionResult['databaseApp'] =
     hosting === 'none' ? 'backend' : pyDatabase && webUsesDatabase ? 'both' : pyDatabase ? 'backend' : 'web';
+  const appFor = (inBackend: boolean, inWeb: boolean): 'web' | 'backend' | 'both' =>
+    hosting === 'none' ? 'backend' : inBackend && inWeb ? 'both' : inBackend ? 'backend' : 'web';
+  const serviceApps: DetectionResult['serviceApps'] = {
+    payments: appFor(python.has('stripe'), webUses.stripe),
+    storage: appFor(python.has('boto3'), webUses.s3),
+    email: appFor(python.has('resend'), webUses.resend),
+  };
 
   const folderName = projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? 'app';
   const suggestedName = slugify(packageJson?.name?.replace(/^@[^/]+\//, '') ?? folderName);
 
+  // Both ORMs present: Prisma only when it alone has committed migrations.
+  const orm: VibeConfig['services']['orm'] =
+    webOrm !== 'none'
+      ? webOrm
+      : has('drizzle') && has('prisma')
+        ? prismaMigrations && !drizzleMigrations && prismaOnPostgres
+          ? 'prisma'
+          : 'drizzle'
+        : has('drizzle')
+          ? 'drizzle'
+          : has('prisma') && prismaOnPostgres
+            ? 'prisma'
+            : 'none';
+
   const suggestion: VibeConfig['services'] = {
     github: true,
-    // Drizzle implies a database: an ORM without one fails validateConsistency.
-    database: has('postgres') || has('neon') || has('drizzle') ? 'neon' : 'none',
-    orm: has('drizzle') ? 'drizzle' : 'none',
+    // An ORM implies a database: an ORM without one fails validateConsistency.
+    database: has('postgres') || has('neon') || orm !== 'none' ? 'neon' : 'none',
+    orm,
     payments: has('stripe') ? 'stripe' : 'none',
     storage: has('r2') || has('s3') || has('upload') ? 'r2' : 'none',
     email: has('resend') ? 'resend' : 'none',
   };
+
+  const webDir = webRoot ? join(projectRoot, webRoot) : projectRoot;
+  const wiring: EnvWiring =
+    !options.nested && hosting === 'vercel' && backend ? await detectWiring(webDir, backend) : { public: {}, backend: {} };
 
   return {
     projectRoot,
@@ -317,13 +366,16 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     suggestedName,
     signals,
     framework,
-    packageManager: await detectPackageManager(webRoot ? join(projectRoot, webRoot) : projectRoot),
+    packageManager: await detectPackageManager(webDir),
     hasGitRepo,
     suggestion,
     backend,
     hosting,
     webRoot,
     databaseApp,
+    serviceApps,
+    webHealthCheckPath: options.nested ? '/' : await websiteHealthPath(webDir, framework),
+    wiring,
   };
 }
 

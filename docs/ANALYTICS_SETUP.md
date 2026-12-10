@@ -1,27 +1,19 @@
 # Analytics
 
-```bash
-vibe-deploy analytics-check            # report, then offer to connect a provider
-vibe-deploy analytics-check --verify   # also confirm the ids are on the live site
-```
+`vibe-deploy analytics-check [--verify]` runs the Analytics part of
+[marketing-check](MARKETING_READINESS.md), then offers to connect a provider.
 
 ## Providers
 
-| Provider | Best for | Id format | Where to get it |
+All optional. Vibe Deploy never creates an analytics account and never adds
+a provider's script to your code.
+
+| Provider | For | Id format | Config |
 | --- | --- | --- | --- |
-| Vercel Web Analytics | Page views, zero setup | none | on by default (`deployment.analytics`) |
-| PostHog | Product analytics, funnels | `phc_...` | PostHog → Project settings → Project API key |
-| Google Analytics 4 | Marketing and ads | `G-XXXXXXXXXX` | GA → Admin → Data streams → Measurement ID |
-| Microsoft Clarity | Heatmaps, session recordings | 8-12 characters | Clarity → Settings → Overview → Project ID |
-
-All of them are optional. Vibe Deploy never creates an account and never
-loads a provider you did not choose.
-
-## Connecting one
-
-`analytics-check` asks which providers you want, opens the right page in your
-browser, and asks you to paste the id. It is checked against the provider's
-format and saved to `vibe.config.ts`:
+| Vercel Web Analytics | Page views | none | `deployment.analytics` (default `true`) |
+| PostHog | Product analytics, funnels, session replays | `phc_` + 20 or more letters/digits | `marketing.analytics.posthog.projectKey`, `.host` (`https://us.i.posthog.com`, or `https://eu.i.posthog.com` for EU cloud) |
+| Google Analytics 4 | Traffic and acquisition | `G-` + 4 or more capitals/digits | `marketing.analytics.ga4.measurementId` |
+| Microsoft Clarity | Heatmaps, session recordings | 6 or more lower-case letters/digits | `marketing.analytics.clarity.projectId` |
 
 ```ts
 marketing: {
@@ -33,48 +25,54 @@ marketing: {
 }
 ```
 
-These ids are **public by design**: they are in every page's HTML. That is
-why they live in your config (committed with the project) and not in the
-keychain. A secret is never accepted here: a `sk_`/`phx_` key fails
-validation.
+These ids are public by design (every visitor's browser receives them), so
+they live in the committed config, not the keychain. Each must match its
+format, so a secret key is rejected.
+
+## Connecting one
+
+In a terminal, once the project has a config and a website host,
+`analytics-check` asks which unconfigured providers you want, opens each
+provider's page, explains where the id is, and validates what you paste. For
+PostHog it asks whether the project is in the US or EU cloud and sets `host`
+to match. It then writes the updated config back to its file, in that file's
+format (comments in a `.ts` config are not kept), and links each new
+provider's own instructions for loading it in your app.
 
 ## How the ids reach your app
 
-On the next deploy they are given to the website as public environment
-variables, using your framework's prefix:
+Each deploy gives configured ids to the website as public variables with the
+framework's public prefix (`NEXT_PUBLIC_`, `VITE_` ...). If
+your code already reads a name for that provider (say
+`NEXT_PUBLIC_GA4_ID`), that name is used instead. Full list:
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#growth-only-when-configured-website-only).
+They show in `deploy --dry-run` as **Give the website its analytics
+settings** and in `vibe-deploy env list`.
 
-| Framework | Prefix |
+## What is checked
+
+| Check | Status |
 | --- | --- |
-| Next.js | `NEXT_PUBLIC_` |
-| Vite | `VITE_` |
-| Astro, SvelteKit | `PUBLIC_` |
-| Nuxt | `NUXT_PUBLIC_` |
+| Vercel Analytics | `[✓]` when the app imports `@vercel/analytics`; `[!]` when on but not loaded (a fix adds it); `[ ]` when `deployment.analytics: false`. Not shown for a project without a website |
+| PostHog, GA4, Clarity | `[✓]` in the code and configured; `[!]` only one of the two (configured but not loaded links the provider's install instructions); `[ ]` neither |
+| Conversion events | `[✓]` when `posthog.capture(`, `gtag('event'`, `track('`, `trackEvent(`, `clarity('event'` or `vibe-deploy/analytics` is found; `[!]` when an analytics provider is used without events |
+| Campaign attribution (UTM) | `[✓]` when `utm_source/medium/campaign` or `captureAttribution(` is found; optional |
+| Visitor consent | Shown only when PostHog, GA4 or Clarity is in the code: `[!]` when no consent library or code (`cookie-consent`, `gtag('consent'`, `opt_out_capturing`, `hasConsent`...) is found. Whether you need a banner depends on your visitors; this is not legal advice |
 
-| Provider | Variables |
-| --- | --- |
-| PostHog | `<prefix>POSTHOG_KEY`, `<prefix>POSTHOG_HOST` |
-| GA4 | `<prefix>GA_MEASUREMENT_ID` |
-| Clarity | `<prefix>CLARITY_PROJECT_ID` |
-| Site address | `<prefix>SITE_URL` (from `marketing.siteUrl`) |
+"In the code" means one of these packages, or a marker in the source:
 
-If your code already reads a different name (say
-`process.env.NEXT_PUBLIC_GA4_ID`), that name is used instead. The variables
-appear in `deploy --dry-run` as **Give the website its analytics settings**,
-and in `vibe-deploy env list --app web`.
+| Provider | Packages | Markers |
+| --- | --- | --- |
+| PostHog | `posthog-js`, `posthog-node`, `posthog-react-native` | `posthog.init(`, `PostHogProvider`, `i.posthog.com`, `POSTHOG_KEY` |
+| GA4 | `react-ga4`, `vue-gtag`, `nuxt-gtag` | `googletagmanager.com/gtag`, `gtag('config'`, `<GoogleAnalytics` (the `@next/third-parties` component), `ReactGA.initialize`, `GA_MEASUREMENT_ID` |
+| Clarity | `@microsoft/clarity`, `react-microsoft-clarity` | `clarity.ms/tag`, `Clarity.init(`, `clarity('`, `CLARITY_PROJECT_ID` |
 
-Vibe Deploy does not add the provider's script to your code. If the id is
-configured but the script is not loaded, the check says so; `--verify`
-confirms it on the live page.
-
-## One trackEvent for all of them
-
-`vibe-deploy/analytics` gives your app a single typed `track()` that sends to
-whichever providers are loaded on the page:
+## `vibe-deploy/analytics`: one tracker for all of them
 
 ```ts
 import { createTracker, posthogAdapter, ga4Adapter, clarityAdapter, captureAttribution } from 'vibe-deploy/analytics';
 
-captureAttribution(); // once on page load: remembers the first utm_* / referrer
+captureAttribution(); // once on page load
 
 export const tracker = createTracker({
   adapters: [posthogAdapter(), ga4Adapter(), clarityAdapter()],
@@ -85,22 +83,31 @@ tracker.track('signup_completed', { method: 'email' });
 tracker.trackOnce('first_action_completed', { feature: 'export' });
 ```
 
-- **Standard events** are typed: `page_view`, `landing_page_view`,
+- **Typed standard events:** `page_view`, `landing_page_view`,
   `referral_visit`, `signup_started`, `signup_completed`,
   `onboarding_completed`, `first_action_completed`, `feature_used`,
   `content_shared`, `pricing_viewed`, `upgrade_clicked`, `checkout_started`,
   `payment_succeeded`, `subscription_created`, `subscription_cancelled`,
-  `user_returned`, `subscription_renewed`. `trackCustom()` sends anything else.
+  `user_returned`, `subscription_renewed`. `trackCustom()` sends any other
+  name; `trackOnce()` sends once per browser, and counts as sent only once a
+  provider received it (a call before consent, or before any provider loaded,
+  is tried again next time).
 - **Adapters never load scripts.** One whose provider is not on the page does
-  nothing.
-- **Personal data is dropped.** Properties named like `email`, `name`,
-  `phone`, `token`... and values that look like email addresses are removed.
-- **Consent.** With `consent` returning false, nothing is sent.
-- **Duplicates.** The same event with the same properties within a second is
-  sent once.
-- **Attribution.** UTM parameters, the referring site (host only) and the
-  landing page of the first visit are added to every event.
-- **Vercel.** Pass its `track`: `vercelAdapter(track)` from `@vercel/analytics`.
+  nothing. Clarity events carry no properties. For Vercel, pass its `track`:
+  `vercelAdapter(track)` with `track` from `@vercel/analytics`.
+- **Personal data is dropped:** properties whose name suggests it (`email`,
+  `name`, `phone`, `address`, `token`, `card`...) and values that look like
+  email addresses.
+- **Consent:** while `consent()` returns false, nothing is sent.
+- **Duplicates:** the same event with the same properties within `dedupeMs`
+  (default 1000 ms) is sent once.
+- **Attribution:** `captureAttribution()` stores the first visit's `utm_*`
+  parameters, referring host (never the full URL) and landing path in
+  `localStorage`; they are added to every event unless `attribution: false`.
+  Path segments that look like tokens or ids (UUIDs, long hex or random
+  strings; readable slugs stay) become `[redacted]` - `redactPath()` is
+  exported. `captureAttribution({ consent: () => … })` stores nothing while
+  `consent()` returns false; call it again after consent.
 
 ### From the server
 
@@ -116,12 +123,7 @@ const track = createServerTracker({
 await track(user.id, 'payment_succeeded', { plan: 'pro', value: 19, currency: 'usd' });
 ```
 
-The GA4 Measurement Protocol secret is a real secret: store it with
-`vibe-deploy secrets set GA_API_SECRET`, never in a public variable.
-
-## Consent
-
-When analytics is detected without any consent handling, the check warns.
-Whether you need a banner depends on where your visitors are and what you
-collect. **This is not legal advice.** Vercel Web Analytics is cookieless;
-GA4 and Clarity set cookies by default.
+The first argument is your own user id, never an email. The GA4 Measurement
+Protocol `apiSecret` is a real secret: declare `GA_API_SECRET` under
+`secrets` in `vibe.config.ts` and store it with
+`vibe-deploy secrets set GA_API_SECRET`.

@@ -38,7 +38,7 @@ export const STEP_LABELS: Record<DeployStepId, StepLabel> = {
   'cloudflare-r2': { active: 'Setting up file storage...', done: 'Created R2 bucket', reused: 'File storage ready (reused)', technical: 'R2 bucket and S3 credentials' },
   resend: { active: 'Setting up email...', done: 'Configured Resend', technical: 'Resend API key and sender' },
   environment: { active: 'Configuring your app...', done: 'Environment configured', technical: 'Environment manifest validated and pushed' },
-  migrations: { active: 'Updating your database safely...', done: 'Database updated safely', technical: 'Drizzle migrations' },
+  migrations: { active: 'Updating your database safely...', done: 'Database updated safely', technical: 'Database migrations' },
   deploy: { active: 'Building application...', done: 'Built and deployed', technical: 'Build + deploy' },
   verify: { active: 'Checking your website...', done: 'Website is responding', technical: 'Health check' },
 };

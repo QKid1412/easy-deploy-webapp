@@ -2,10 +2,12 @@
  * The privacy gate the deploy runs before anything is pushed to GitHub.
  */
 import type { VibeConfig } from '../config/schema.js';
+import { getCredentials, listConfiguredProviders } from '../credentials/manager.js';
 import { getProjectSecrets } from '../credentials/project-secrets.js';
 import { logger } from '../core/logger.js';
 import { VibeError } from '../utils/errors.js';
 import { readGitState } from '../utils/git.js';
+import { registeredSecrets } from '../utils/mask.js';
 import { personalCommitEmails, scanRepository, type PrivacyReport } from './scan.js';
 
 export function describeFinding(finding: PrivacyReport['findings'][number]): string {
@@ -15,12 +17,24 @@ export function describeFinding(finding: PrivacyReport['findings'][number]): str
     : `${place} - ${finding.kind}`;
 }
 
+/**
+ * Every exact secret value the scan should look for: this project's secrets
+ * and every stored provider credential (reading them registers them with the
+ * masker), so a key with no recognisable shape - an R2 secret, a Neon key, a
+ * Vercel token - pasted into code is still caught.
+ */
+export async function knownSecretValues(projectName?: string): Promise<string[]> {
+  const project = projectName ? Object.values(await getProjectSecrets(projectName)) : [];
+  for (const provider of await listConfiguredProviders()) await getCredentials(provider);
+  return [...new Set([...project, ...registeredSecrets()])];
+}
+
 /** Scans the repository and throws when anything private would be pushed. */
 export async function privacyGate(projectRoot: string, config: VibeConfig): Promise<PrivacyReport | null> {
   const git = await readGitState(projectRoot);
   if (!git.isRepository || !git.root) return null;
 
-  const secrets = Object.values(await getProjectSecrets(config.projectName));
+  const secrets = await knownSecretValues(config.projectName);
   const report = await scanRepository(git.root, { knownValues: secrets, allow: config.privacy?.allow ?? [] });
 
   if (report.findings.length > 0) {
@@ -41,6 +55,7 @@ export async function privacyGate(projectRoot: string, config: VibeConfig): Prom
   }
 
   logger.success(`Privacy check passed (${report.filesScanned} files, ${report.commitsScanned} commits)`);
+  if (report.skipped.length > 0) logger.warn(describeSkipped(report));
 
   if ((config.github?.visibility ?? 'private') === 'public') {
     const emails = await personalCommitEmails(git.root);
@@ -52,4 +67,16 @@ export async function privacyGate(projectRoot: string, config: VibeConfig): Prom
     }
   }
   return report;
+}
+
+/** One warning naming the files that will be pushed without having been checked. */
+export function describeSkipped(report: PrivacyReport): string {
+  const listed = report.skipped.slice(0, 10).map((entry) => `  ${entry.file} (${entry.reason})`);
+  const more = report.skipped.length > 10 ? [`  ...and ${report.skipped.length - 10} more`] : [];
+  return [
+    `${report.skipped.length} file(s) were not checked for secrets and will be pushed as they are:`,
+    ...listed,
+    ...more,
+    'Check them yourself, or add them to .gitignore if they should not be published.',
+  ].join('\n');
 }

@@ -1,14 +1,15 @@
 /**
  * "📊 Show deployment status" in plain English. Advanced Mode uses the full
- * `vibe-deploy status` report instead.
+ * `vibe-deploy status` report instead; both gather their data with the same
+ * helpers (productionTarget, serviceStatuses).
  */
 import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { loadConfig } from '../config/load.js';
 import { readState } from '../deployment/state.js';
+import { describeRollback } from '../deployment/rollback.js';
 import { verifyDeployment } from '../deployment/verify.js';
-import { listConfiguredProviders } from '../credentials/manager.js';
-import { enabledProviders } from '../providers/registry.js';
+import { productionTarget, serviceStatuses } from '../cli/commands/status.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
 import { describeAttempt, hostsOf } from './recovery.js';
 import { bad, blank, caution, done, say, todo } from './shared.js';
@@ -41,36 +42,34 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   const state = await readState(projectRoot);
   say(`${colors.dim('App:')}           ${config.projectName}`);
 
-  const hosts = hostsOf(config);
-  // A backend-only project is reached through its Render address.
-  const url = hosts.website ? state.vercel?.productionUrl : state.render?.url;
-  const healthPath = hosts.website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/');
+  const { url, healthPath, options: probeOptions } = productionTarget(config, state);
   if (url) say(`${colors.dim('Live at:')}       ${colors.cyan(url)}`);
   else say(`${colors.dim('Live at:')}       ${colors.dim('not deployed yet')}`);
   if (state.lastDeployAt) {
     say(`${colors.dim('Last deployed:')} ${timeAgo(state.lastDeployAt)} ${colors.dim(`(${state.lastDeployTarget ?? 'production'})`)}`);
   }
+  const rolledBack = describeRollback(state.lastRollback);
+  if (rolledBack) say(`${colors.dim('Rolled back:')}   ${colors.yellow(rolledBack)}`);
   blank();
 
   if (url && !options.offline) {
-    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, healthPath));
+    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, healthPath, probeOptions));
     if (health.reachable) done('Website is up and responding');
     else caution("Website isn't responding right now - it may be waking up. Try again in a minute.");
     blank();
   }
 
-  const configured = new Set(await listConfiguredProviders());
   say(colors.bold('Services'));
-  for (const provider of enabledProviders(config)) {
-    const guide = PROVIDER_GUIDES[provider.id];
-    if (configured.has(provider.id)) done(guide.name);
+  for (const service of (await serviceStatuses(config)).filter((candidate) => candidate.enabledInProject)) {
+    const guide = PROVIDER_GUIDES[service.id];
+    if (service.configured) done(guide.name);
     else bad(`${guide.name} ${colors.dim("- not connected on this computer")}`);
   }
 
   if (state.lastAttempt && state.lastAttempt.succeeded === false) {
     blank();
     caution('The last deployment did not finish:');
-    for (const line of describeAttempt(state.lastAttempt, hosts)) say(colors.dim(`  ${line}`));
+    for (const line of describeAttempt(state.lastAttempt, hostsOf(config))) say(colors.dim(`  ${line}`));
     say(colors.dim('  Choose "🚀 Deploy this app" to retry - finished steps are reused.'));
   }
   blank();

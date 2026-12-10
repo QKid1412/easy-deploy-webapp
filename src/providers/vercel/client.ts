@@ -36,14 +36,32 @@ export interface VercelProject {
   name: string;
   framework?: string | null;
   accountId?: string;
-  targets?: Record<string, { alias?: string[]; url?: string } | undefined>;
+  targets?: Record<string, { id?: string; alias?: string[]; url?: string; createdAt?: number } | undefined>;
   latestDeployments?: Array<{ id: string; url: string; readyState?: string }>;
+  /**
+   * The last promote or rollback request. Only returned with
+   * `?rollbackInfo=true`; otherwise always null.
+   */
+  lastAliasRequest?: VercelAliasRequest | null;
+}
+
+/** A promote or rollback job (`lastAliasRequest` on the project). */
+export interface VercelAliasRequest {
+  fromDeploymentId?: string | null;
+  toDeploymentId: string;
+  jobStatus: 'pending' | 'in-progress' | 'succeeded' | 'failed' | 'skipped';
+  requestedAt: number;
+  type: 'promote' | 'rollback';
 }
 
 export interface VercelDomain {
   name: string;
   apexName?: string;
   verified?: boolean;
+  /** Set when the domain only redirects to another one (e.g. example.com -> www.example.com). */
+  redirect?: string | null;
+  /** Set when the domain serves one git branch (a preview), not production. */
+  gitBranch?: string | null;
 }
 
 export interface VercelDeployment {
@@ -54,14 +72,25 @@ export interface VercelDeployment {
   target?: string | null;
   inspectorUrl?: string;
   createdAt?: number;
+  /** List endpoints name the id `uid` and the creation time `created`. */
+  uid?: string;
+  created?: number;
   alias?: string[];
+  /** STAGED: built but never given the production domains; PROMOTED: served production. */
+  readySubstate?: 'STAGED' | 'ROLLING' | 'PROMOTED';
+  isRollbackCandidate?: boolean | null;
+  /** Git metadata, e.g. githubCommitSha, githubCommitMessage. */
+  meta?: Record<string, string | undefined>;
+  projectId?: string;
 }
 
 export interface VercelEnvVariable {
   id: string;
   key: string;
-  target: string[];
+  target: string[] | string;
   type: string;
+  /** Set when the variable applies to one preview branch only. */
+  gitBranch?: string | null;
   createdAt?: number;
 }
 
@@ -227,6 +256,59 @@ export class VercelClient {
     });
     return response.deployments ?? [];
   }
+
+  /**
+   * The project's finished production deployments, newest first
+   * (GET /v7/deployments?target=production&state=READY).
+   */
+  async listProductionDeployments(projectId: string, limit = 20): Promise<VercelDeployment[]> {
+    const response = await this.http.get<{ deployments: VercelDeployment[] }>('v7/deployments', {
+      query: this.scope({ projectId, target: 'production', state: 'READY', limit }),
+    });
+    return (response.deployments ?? [])
+      .map((deployment) => ({
+        ...deployment,
+        id: deployment.id ?? deployment.uid ?? '',
+        createdAt: deployment.createdAt ?? deployment.created,
+      }))
+      .filter((deployment) => deployment.id)
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  }
+
+  /** The project with `lastAliasRequest` filled in (the last promote / rollback job). */
+  async getProjectRollbackInfo(projectId: string): Promise<VercelProject | null> {
+    return this.http.get<VercelProject | null>(`v9/projects/${encodeURIComponent(projectId)}`, {
+      query: this.scope({ rollbackInfo: true }),
+      nullOn: [404],
+    });
+  }
+
+  /**
+   * Instant Rollback: points the production domains at an earlier production
+   * deployment, without a rebuild (POST /v1/projects/{id}/rollback/{deploymentId}).
+   * Afterwards Vercel stops giving new production deployments the domains
+   * until one is promoted.
+   */
+  async rollback(projectId: string, deploymentId: string, description?: string): Promise<void> {
+    await this.http.post(
+      `v1/projects/${encodeURIComponent(projectId)}/rollback/${encodeURIComponent(deploymentId)}`,
+      undefined,
+      { query: this.scope({ description }) },
+    );
+  }
+
+  /**
+   * Gives a production deployment the production domains without a rebuild,
+   * and turns automatic domain assignment back on after a rollback
+   * (POST /v10/projects/{id}/promote/{deploymentId}).
+   */
+  async promote(projectId: string, deploymentId: string): Promise<void> {
+    await this.http.post(
+      `v10/projects/${encodeURIComponent(projectId)}/promote/${encodeURIComponent(deploymentId)}`,
+      {},
+      { query: this.scope() },
+    );
+  }
 }
 
 /**
@@ -311,9 +393,12 @@ export async function vercelClient(): Promise<{
 /**
  * Picks the canonical production domain for a project: the shortest verified
  * custom domain, else the shortest `*.vercel.app` domain (the auto-assigned
- * one), else `<projectName>.vercel.app`.
+ * one), else `<projectName>.vercel.app`. Domains that only redirect, or serve
+ * a preview branch, are never picked: a webhook registered there would get a
+ * redirect, which Stripe does not follow.
  */
-export function pickProductionDomain(domains: VercelDomain[], projectName: string): string | null {
+export function pickProductionDomain(allDomains: VercelDomain[], projectName: string): string | null {
+  const domains = allDomains.filter((domain) => !domain.redirect && !domain.gitBranch);
   const custom = domains.filter((domain) => !domain.name.endsWith('.vercel.app') && domain.verified);
   if (custom.length > 0) {
     return custom.sort((a, b) => a.name.length - b.name.length)[0].name;

@@ -43,6 +43,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "cli": "node --enable-source-maps dist/cli/index.js",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -62,14 +63,18 @@
     "@clack/prompts": "^0.8.2",
     "@octokit/rest": "^21.0.2",
     "commander": "^12.1.0",
+    "libsodium-wrappers": "^0.8.4",
     "picocolors": "^1.1.1",
+    "postgres": "^4.3.0",
     "resend": "^4.0.1",
     "stripe": "^17.4.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/libsodium-wrappers": "^0.8.2",
     "@types/node": "^22.10.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vite": "^6.4.1",
+    "vitest": "^4.1.12"
   }
 }

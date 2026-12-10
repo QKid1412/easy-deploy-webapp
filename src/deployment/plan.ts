@@ -4,11 +4,20 @@
  * `buildPlan()` produces what `--dry-run` prints. It makes read-only calls
  * only: no resource is created and no credential is written.
  */
-import { runsMigrations, type VibeConfig } from '../config/schema.js';
+import {
+  migratesPreviewBranch,
+  migrationBackups,
+  neonPreviewBranch,
+  runsMigrations,
+  type VibeConfig,
+} from '../config/schema.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
 import { detectDrizzle } from '../migrations/drizzle.js';
+import { detectPrisma, prismaProviderProblem, prismaVariableWarning } from '../migrations/prisma.js';
+import { ormTitle } from '../migrations/orm.js';
+import { backendDatabaseWarnings, backendSettingsWarnings } from './backend-checks.js';
 import { hasCommand } from '../utils/exec.js';
 import { readGitState } from '../utils/git.js';
 import { marketingEnvSpecs, marketingPlanActions } from '../marketing/integrations.js';
@@ -65,7 +74,32 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
   });
   actions.push(...marketingPlanActions(await marketingEnvSpecs(context.projectRoot, config)));
 
-  if (runsMigrations(config)) {
+  const prisma = config.services.orm === 'prisma' ? await detectPrisma(context.projectRoot, config) : null;
+  if (runsMigrations(config) && prisma) {
+    const problem = prismaProviderProblem(prisma);
+    const variables = prismaVariableWarning(prisma, config);
+    if (variables) warnings.push(variables);
+    if (!prisma.schemaPath) {
+      warnings.push('Prisma is enabled but no Prisma schema was found - migrations will be skipped.');
+      actions.push({ provider: 'prisma', kind: 'skip', title: 'Skip migrations (no Prisma schema)' });
+    } else if (!prisma.hasPrismaCli) {
+      warnings.push('prisma is not a project dependency - migrations will be skipped.');
+      actions.push({ provider: 'prisma', kind: 'skip', title: 'Skip migrations (prisma CLI missing)' });
+    } else if (problem) {
+      warnings.push(`${problem} The deploy will stop before migrating.`);
+      actions.push({ provider: 'prisma', kind: 'skip', title: 'Stop before migrating (the Prisma schema is not for PostgreSQL)' });
+    } else {
+      actions.push(...backupAction(config, context.target));
+      actions.push({
+        provider: 'prisma',
+        kind: 'update',
+        title: migratesPreviewBranch(config, context.target)
+          ? `Apply committed Prisma migrations (prisma migrate deploy) to the Neon preview branch "${neonPreviewBranch(config)}"`
+          : 'Apply committed Prisma migrations (prisma migrate deploy)',
+        detail: 'Destructive statements stop the deploy and ask for confirmation. Never runs migrate dev or db push.',
+      });
+    }
+  } else if (runsMigrations(config)) {
     const drizzle = await detectDrizzle(context.projectRoot, config);
     if (!drizzle.configPath) {
       warnings.push('Drizzle is enabled but no drizzle.config.ts was found - migrations will be skipped.');
@@ -78,10 +112,13 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
       warnings.push('drizzle-kit is not a project dependency - migrations will be skipped.');
       actions.push({ provider: 'drizzle', kind: 'skip', title: 'Skip migrations (drizzle-kit missing)' });
     } else {
+      actions.push(...backupAction(config, context.target));
       actions.push({
         provider: 'drizzle',
         kind: 'update',
-        title: 'Generate and apply database migrations',
+        title: migratesPreviewBranch(config, context.target)
+          ? `Generate and apply database migrations to the Neon preview branch "${neonPreviewBranch(config)}"`
+          : 'Generate and apply database migrations',
         detail: 'Destructive statements stop the deploy and ask for confirmation.',
       });
     }
@@ -99,6 +136,10 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     }
   }
 
+  // What the backend's code needs that the configuration does not give it.
+  warnings.push(...(await backendDatabaseWarnings(context.projectRoot, config)));
+  warnings.push(...(await backendSettingsWarnings(context.projectRoot, config)).map((warning) => warning.message));
+
   const git = await readGitState(context.projectRoot);
   if (!git.installed) warnings.push('git is not installed - the repository steps will fail.');
   if (git.isRepository && git.dirtyFiles.length > 0) {
@@ -110,15 +151,15 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     title: provider.title,
   }));
 
-  if (config.services.orm === 'drizzle') {
+  if (config.services.orm !== 'none') {
     services.splice(
       services.findIndex((service) => service.id === 'neon') + 1 || services.length,
       0,
-      { id: 'drizzle', title: 'Drizzle ORM' },
+      { id: config.services.orm, title: `${ormTitle(config)} ORM` },
     );
   }
 
-  const steps = buildSteps(config, await hasCommand('vercel'));
+  const steps = buildSteps(config, await hasCommand('vercel'), context.target);
 
   return {
     projectName: config.projectName,
@@ -131,13 +172,34 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
   };
 }
 
+/** The Neon backup taken before pending migrations, when backups are on. */
+function backupAction(config: VibeConfig, target: 'production' | 'preview'): PlannedAction[] {
+  const backups = migrationBackups(config);
+  if (!backups) return [];
+  const branch = migratesPreviewBranch(config, target)
+    ? (neonPreviewBranch(config) as string)
+    : (config.database?.neon.branch ?? 'main');
+  return [
+    {
+      provider: 'neon',
+      kind: 'create',
+      title: `Back up Neon branch "${branch}" to "vibe-backup-<UTC time>" before applying migrations`,
+      detail: `Only when migrations are pending; no compute, storage only. Keeps the newest ${backups.keep} backup(s) of this database vibe-deploy made, deleting older ones. If the backup fails, nothing is migrated.`,
+    },
+  ];
+}
+
 /**
  * The numbered summary. It must describe the same hosts the detailed plan
  * does: Vercel steps only when there is a website, Render steps only when
  * there is a backend - in the order the engine runs them (the backend is
  * deployed before the website).
  */
-export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] {
+export function buildSteps(
+  config: VibeConfig,
+  hasVercelCli: boolean,
+  target: 'production' | 'preview' = 'production',
+): string[] {
   const steps: string[] = [];
   const website = config.deployment.provider === 'vercel';
   const backend = config.backend?.render;
@@ -147,11 +209,16 @@ export function buildSteps(config: VibeConfig, hasVercelCli: boolean): string[] 
   if (website && config.deployment.analytics) steps.push('Enable Vercel Web Analytics');
   if (backend) steps.push('Link/create Render backend service');
   if (config.services.database === 'neon') steps.push('Create/reuse Neon database');
+  const previewBranch = neonPreviewBranch(config);
+  if (previewBranch) steps.push(`Create/reuse Neon preview branch "${previewBranch}" (preview and development)`);
   if (config.services.payments === 'stripe') steps.push('Configure Stripe');
   if (config.services.storage === 'r2') steps.push('Configure R2 bucket');
   if (config.services.email === 'resend') steps.push('Configure Resend');
   steps.push('Configure environment variables');
-  if (runsMigrations(config)) steps.push('Run database migrations');
+  if (runsMigrations(config)) {
+    if (migrationBackups(config)) steps.push('Back up the database to a Neon branch (when migrations are pending)');
+    steps.push(migratesPreviewBranch(config, target) ? `Run database migrations (on the "${previewBranch}" branch)` : 'Run database migrations');
+  }
   if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);
   if (website) {
     steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');

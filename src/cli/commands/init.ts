@@ -13,8 +13,10 @@ import { ensureGitignore, writeConfigFile } from '../../config/generate.js';
 import { readGlobalConfig } from '../../config/global.js';
 import { parseConfig, type VibeConfig } from '../../config/schema.js';
 import { DISPLAY_SIGNALS, detectProject, type DetectionResult } from '../../detection/detect.js';
+import { backendRequiredSettings } from '../../detection/requirements.js';
 import { getCredentials, listConfiguredProviders } from '../../credentials/manager.js';
 import { NEON_REGIONS } from '../../providers/neon/client.js';
+import { detectPrisma, prismaVariables } from '../../migrations/prisma.js';
 import { bucketName, isEmail, repoName, slugify } from '../../utils/slug.js';
 import { VibeError } from '../../utils/errors.js';
 import { readGitState } from '../../utils/git.js';
@@ -128,7 +130,7 @@ function renderDetection(detection: DetectionResult): void {
       ? `Render backend - ${detection.backend.label}${detection.backend.rootDirectory ? ` (${detection.backend.rootDirectory}/)` : ''}`
       : null,
     suggestion.database === 'neon' ? 'Neon' : null,
-    suggestion.orm === 'drizzle' ? 'Drizzle' : null,
+    suggestion.orm === 'drizzle' ? 'Drizzle' : suggestion.orm === 'prisma' ? 'Prisma' : null,
     suggestion.payments === 'stripe' ? 'Stripe' : null,
     suggestion.storage === 'r2' ? 'Cloudflare R2' : null,
     suggestion.email === 'resend' ? 'Resend' : null,
@@ -184,10 +186,11 @@ async function runWizard(
   const orm =
     database === 'none'
       ? ('none' as const)
-      : await ui.select<'drizzle' | 'none'>({
+      : await ui.select<'drizzle' | 'prisma' | 'none'>({
           message: 'ORM',
           options: [
             { value: 'drizzle', label: 'Drizzle' },
+            { value: 'prisma', label: 'Prisma' },
             { value: 'none', label: 'None' },
           ],
           initialValue: defaults.orm,
@@ -266,7 +269,8 @@ async function backendSettings(
   const backend = detection.backend as NonNullable<DetectionResult['backend']>;
   const base = {
     rootDirectory: backend.rootDirectory,
-    healthCheckPath: '/',
+    // A route the code really has; none found = Render checks the port instead.
+    ...(backend.healthCheckPath ? { healthCheckPath: backend.healthCheckPath } : {}),
   };
 
   if (backend.runtime === 'docker') {
@@ -335,7 +339,7 @@ export async function buildConfig(
     secrets: current?.secrets ?? [],
     env: current?.env,
     marketing: current?.marketing,
-    healthCheckPath: current?.healthCheckPath ?? '/api/health',
+    healthCheckPath: current?.healthCheckPath ?? detection.webHealthCheckPath,
   };
 
   // --- Backend (Render) ----------------------------------------------------
@@ -343,6 +347,26 @@ export async function buildConfig(
     draft.backend = current.backend;
   } else if (detection.backend) {
     draft.backend = { provider: 'render', render: await backendSettings(detection, options) };
+  }
+
+  // --- Settings no provider supplies (a new project only) -------------------
+  if (!current && draft.backend) {
+    // The website's address for the backend's CORS setting, the backend's for
+    // the website's API setting: filled in during the deploy.
+    const wiring = hosting === 'vercel' ? detection.wiring : { public: {}, backend: {} };
+    if (Object.keys(wiring.public).length > 0 || Object.keys(wiring.backend).length > 0) {
+      draft.env = { public: wiring.public, backend: wiring.backend };
+    }
+    // Values the backend cannot run safely without become secrets, so the
+    // deploy asks for them instead of starting the app without them.
+    draft.secrets = backendRequiredSettings(detection).map((setting) => ({
+      key: setting.key,
+      app: 'backend',
+      description:
+        setting.reason === 'insecure-default'
+          ? `The code's default (in ${setting.where}) is a placeholder anyone can read - use a long random value.`
+          : `The backend does not start without it (${setting.where}).`,
+    }));
   }
 
   // --- GitHub --------------------------------------------------------------
@@ -382,7 +406,11 @@ export async function buildConfig(
   // --- Neon ----------------------------------------------------------------
   if (services.database === 'neon') {
     let projectId = current?.database?.neon.projectId;
-    let region = current?.database?.neon.region ?? globalConfig.defaults.neonRegion;
+    const app = current?.database?.neon.app ?? detection.databaseApp;
+    const render = (draft.backend as { render?: { region?: string } } | undefined)?.render;
+    // A backend that queries the database should sit next to it.
+    const nearBackend = render && app !== 'web' ? NEON_REGION_NEAR_RENDER[render.region ?? 'oregon'] : undefined;
+    let region = current?.database?.neon.region ?? nearBackend ?? globalConfig.defaults.neonRegion;
 
     if (options.interactive) {
       ui.heading('Neon');
@@ -426,10 +454,18 @@ export async function buildConfig(
         projectName: current?.database?.neon.projectName ?? slugify(projectName),
         region,
         branch: current?.database?.neon.branch ?? 'main',
+        previewBranch: current?.database?.neon.previewBranch ?? 'preview',
         databaseName: current?.database?.neon.databaseName ?? 'neondb',
         pooled: current?.database?.neon.pooled ?? true,
-        app: current?.database?.neon.app ?? detection.databaseApp,
-        variables: current?.database?.neon.variables,
+        app,
+        // The backend's SQLAlchemy driver scheme; an existing block is kept as it is.
+        urlScheme: current?.database ? current.database.neon.urlScheme : app !== 'web' ? detection.backend?.databaseUrlScheme : undefined,
+        variables: await neonVariables(
+          projectRoot,
+          services,
+          current,
+          current?.deployment.rootDirectory ?? detection.webRoot ?? undefined,
+        ),
       },
     };
   }
@@ -469,6 +505,7 @@ export async function buildConfig(
     draft.payments = {
       stripe: {
         environment,
+        app: current?.payments?.stripe.app ?? serviceApp(detection.serviceApps.payments),
         createProducts,
         products: current?.payments?.stripe.products ?? [],
         webhook: {
@@ -522,6 +559,7 @@ export async function buildConfig(
         publicAccess,
         publicUrl: current?.storage?.r2.publicUrl,
         createIfMissing: true,
+        app: current?.storage?.r2.app ?? serviceApp(detection.serviceApps.storage),
       },
     };
   }
@@ -541,7 +579,10 @@ export async function buildConfig(
       });
     }
 
-    draft.email = { resend: { fromEmail } };
+    // Keep the rest of the block (e.g. the sending domain) when rebuilding.
+    draft.email = {
+      resend: { ...current?.email?.resend, fromEmail, app: current?.email?.resend.app ?? serviceApp(detection.serviceApps.email) },
+    };
   }
 
   // --- Migrations ----------------------------------------------------------
@@ -551,6 +592,19 @@ export async function buildConfig(
       directory: current?.migrations?.directory ?? 'drizzle',
       generate: current?.migrations?.generate ?? true,
       allowDestructive: false,
+      backup: current?.migrations?.backup ?? true,
+      keepBackups: current?.migrations?.keepBackups ?? 2,
+    };
+  } else if (services.orm === 'prisma') {
+    // Paths are found from the schema; ones set for Prisma before are kept.
+    const kept = current?.services.orm === 'prisma' ? current.migrations : undefined;
+    draft.migrations = {
+      enabled: true,
+      ...(kept?.configPath ? { configPath: kept.configPath } : {}),
+      ...(kept?.directory ? { directory: kept.directory } : {}),
+      allowDestructive: false,
+      backup: current?.migrations?.backup ?? true,
+      keepBackups: current?.migrations?.keepBackups ?? 2,
     };
   }
 
@@ -563,6 +617,27 @@ export async function buildConfig(
   }
 
   return parsed.config;
+}
+
+/**
+ * The variable names Neon sets. Names already chosen are kept; a Prisma
+ * project gets the ones its schema reads (e.g. DIRECT_URL for `directUrl`).
+ */
+async function neonVariables(
+  projectRoot: string,
+  services: VibeConfig['services'],
+  current: VibeConfig | undefined,
+  rootDirectory: string | undefined,
+): Promise<{ pooled: string; direct: string } | undefined> {
+  const existing = current?.database?.neon.variables;
+  const customised = existing && (existing.pooled !== 'DATABASE_URL' || existing.direct !== 'DATABASE_URL_UNPOOLED');
+  if (customised || services.orm !== 'prisma') return existing;
+  const setup = await detectPrisma(projectRoot, {
+    deployment: { rootDirectory },
+    services,
+    migrations: current?.services.orm === 'prisma' ? current.migrations : undefined,
+  });
+  return setup.schemaPath ? prismaVariables(setup) : existing;
 }
 
 /** Lists Neon projects so the user can attach to an existing database. */
@@ -623,10 +698,33 @@ async function writeConfiguration(
   }
   if (config.services.github) logger.print(`  ${colors.green('✓')} GitHub`);
   if (config.services.database === 'neon') logger.print(`  ${colors.green('✓')} Neon PostgreSQL`);
-  if (config.services.orm === 'drizzle') logger.print(`  ${colors.green('✓')} Drizzle ORM`);
+  if (config.services.orm !== 'none') logger.print(`  ${colors.green('✓')} ${config.services.orm === 'prisma' ? 'Prisma' : 'Drizzle'} ORM`);
   if (config.services.payments === 'stripe') logger.print(`  ${colors.green('✓')} Stripe`);
   if (config.services.storage === 'r2') logger.print(`  ${colors.green('✓')} Cloudflare R2`);
   if (config.services.email === 'resend') logger.print(`  ${colors.green('✓')} Resend`);
+
+  const wired = [...Object.entries(config.env?.public ?? {}), ...Object.entries(config.env?.backend ?? {})].filter(([, value]) =>
+    /\{\{\s*(web|backend)\.url\s*\}\}/.test(value),
+  );
+  if (wired.length > 0) {
+    logger.print('');
+    logger.print(colors.dim('Connected automatically (filled in during the deploy):'));
+    for (const [key, value] of wired) logger.print(`  ${key} = ${value}`);
+  }
+  if (config.backend?.render.runtime !== 'docker' && config.backend && !config.backend.render.healthCheckPath) {
+    logger.print('');
+    logger.info('No health route found in the backend - Render will check that it accepts connections instead.');
+  }
+  const backendUsesDatabase = config.services.database === 'neon' && config.database?.neon.app !== 'web';
+  for (const note of backendUsesDatabase ? (detection.backend?.notes ?? []) : []) {
+    logger.print('');
+    logger.warn(note);
+  }
+  if (config.secrets.length > 0) {
+    logger.print('');
+    logger.print(colors.dim('Values only you can provide (stored in your keychain, never in the project):'));
+    for (const secret of config.secrets) logger.print(`  ${colors.cyan(`vibe-deploy secrets set ${secret.key}`)}`);
+  }
 
   if (!detection.hasGitRepo) {
     logger.print('');
@@ -642,4 +740,18 @@ async function writeConfiguration(
   logger.print('');
 
   return 0;
+}
+
+/** The Neon region closest to each Render region. */
+export const NEON_REGION_NEAR_RENDER: Record<string, string> = {
+  oregon: 'aws-us-west-2',
+  ohio: 'aws-us-east-2',
+  virginia: 'aws-us-east-1',
+  frankfurt: 'aws-eu-central-1',
+  singapore: 'aws-ap-southeast-1',
+};
+
+/** A service's app is written only when it is not the default (the website). */
+function serviceApp(app: 'web' | 'backend' | 'both'): 'backend' | 'both' | undefined {
+  return app === 'web' ? undefined : app;
 }
