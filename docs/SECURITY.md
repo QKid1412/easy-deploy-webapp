@@ -2,9 +2,10 @@
 
 ## What this tool holds
 
-Credentials for up to six services, on your machine. Between them they can
-create repositories, deploy code, provision databases, move money and send
-email as your domain. That is worth being careful with.
+Credentials for up to seven services (GitHub, Vercel, Render, Neon, Stripe,
+Cloudflare R2, Resend) plus each project's own secrets, on your machine.
+Between them they can create repositories, deploy code, provision databases,
+move money and send email as your domain.
 
 ---
 
@@ -12,29 +13,32 @@ email as your domain. That is worth being careful with.
 
 | Platform | Backend | Mechanism |
 | --- | --- | --- |
-| macOS | Keychain | `security -i` (`add-generic-password -X`, value on stdin), service `vibe-deploy` |
-| Windows | DPAPI | PowerShell `ConvertFrom-SecureString`, bound to your Windows user |
-| Linux | Secret Service | `secret-tool` (libsecret): GNOME Keyring, KWallet, KeePassXC |
+| macOS | Keychain | `security -i` with the value hex-encoded on stdin; login keychain, service `vibe-deploy` |
+| Windows | DPAPI | PowerShell `ConvertFrom-SecureString`, bound to your Windows user; blobs in `~/.vibe-deploy/dpapi/` |
+| Linux | Secret Service | `secret-tool` (libsecret: GNOME Keyring, KWallet, KeePassXC), value on stdin, service `vibe-deploy` |
 | Fallback | Encrypted file | AES-256-GCM at `~/.vibe-deploy/credentials.enc` |
 
-Backends are tried in that order; the first available one is used.
-`vibe-deploy credentials` tells you which is active.
+The first available backend is used (`VIBE_DEPLOY_CREDENTIAL_BACKEND=encrypted-file`
+forces the file). `vibe-deploy credentials show` names the active one.
+`~/.vibe-deploy` moves with `VIBE_DEPLOY_HOME`.
 
-No secret is ever passed as a command-line argument, where any process on the
-machine could read it from the process list: the keychain backends receive
-values on stdin, and the Vercel CLI receives its token in `VERCEL_TOKEN`.
+Each provider is one keychain entry (`provider:<id>`); a project's secrets
+(`vibe-deploy secrets set KEY`) are one entry per project (`project:<name>`),
+and `vibe.config.ts` holds their names only. Stripe webhook signing secrets are
+kept in the Stripe entry, each with the id of its endpoint.
+`~/.vibe-deploy/credentials.index.json` lists which providers are configured,
+with no secret values, so status checks do not unlock the keychain.
 
-Secrets are **never** written to:
+Secrets are **never** written to the project directory, `vibe.config.ts`,
+`.vibe-deploy/state.json`, generated files, or anything git could commit.
+The one exception is `vibe-deploy env pull`, which writes real values to
+`.env.local` for local development and refuses unless git ignores that file,
+git does not already track it, and it is not a symbolic link.
 
-- your project directory
-- `vibe.config.ts`
-- `.vibe-deploy/state.json`
-- generated README or documentation files
-- any file git could commit
-
-`vibe-deploy env pull` is the single exception: it writes real values to
-`.env.local` because local development needs them. It refuses to run unless
-`.gitignore` covers that path.
+Files that hold secrets (`.env.local`, the encrypted-file store, its machine
+key, the DPAPI blobs) are created owner-only (mode 0600) and written to a
+temporary file that is then renamed into place, so a write is atomic and never
+follows a symbolic link.
 
 ---
 
@@ -43,207 +47,180 @@ Secrets are **never** written to:
 Used only when no OS keychain is available - a headless Linux box, a
 container, a locked-down CI image.
 
-**With `VIBE_DEPLOY_PASSPHRASE` set**, the AES-256-GCM key is derived from
-your passphrase with scrypt (N=16384, r=8, p=1). This is real encryption:
-without the passphrase the file is useless.
+**With `VIBE_DEPLOY_PASSPHRASE` set**, the key is derived from your passphrase
+with scrypt (N=2^17, r=8, p=1) and a per-store salt. Without the passphrase
+the file is useless. The scrypt settings are recorded in the file; a store
+written before they were (N=2^14) is still read, and re-encrypted with the
+current settings on its next write.
 
 ```bash
 export VIBE_DEPLOY_PASSPHRASE='a long passphrase you do not use elsewhere'
 vibe-deploy setup
 ```
 
+Set it for every later run too. A store written with a passphrase cannot be
+written without it, and vice versa.
+
 **Without it**, the key is derived from a random 32-byte machine key at
-`~/.vibe-deploy/machine.key` (mode 0600), mixed with hostname and username.
-
-Be clear about what that second tier does and does not do:
-
-- ✅ Protects against the credential file being copied to another machine,
-  synced to a cloud drive, or recovered from a stale disk image.
-- ❌ Does **not** protect against anyone who can already read files as your
-  user. The key is right there next to the ciphertext.
-
-`vibe-deploy doctor` warns when this tier is in use. If the machine matters,
-set a passphrase.
+`~/.vibe-deploy/machine.key` (mode 0600) mixed with hostname and username.
+That protects a credential file copied to another machine, synced to a cloud
+drive or recovered from an old disk image - but **not** against anyone who can
+already read files as your user, since the key sits next to the ciphertext.
+`setup` (including the guided account setup) and `vibe-deploy doctor` warn
+when this tier is in use.
 
 ---
-
-## Project secrets
-
-Values no provider supplies (`vibe-deploy secrets set KEY`) are stored in the
-same OS keychain, one entry per project (`project:<name>`). The project file
-holds names only, and every value read is registered with the masker.
 
 ## The privacy gate
 
 Every deploy that pushes to GitHub first checks what the push would publish
 (`vibe-deploy privacy` runs the same check on its own):
 
-- files about to be committed (tracked, plus untracked files that are not
-  ignored) and every line ever added in history, on all branches;
-- private files (`.env`, `.env.*` except examples, keys, `.vibe-deploy/`);
+- files about to be committed (tracked, plus untracked files not ignored) and
+  every line ever added in history, on all branches;
+- private files: `.env` and `.env.*` (except `.example`, `.sample`,
+  `.template`, `.defaults`), `*.pem`, `*.p12`, `*.pfx`, `id_rsa`,
+  `id_ed25519`, `.netrc`, `.vibe-deploy/` - including ones committed under
+  another name and later renamed;
 - credential shapes: private keys, database URLs with a real password
   (placeholders like `USER:PASSWORD` are recognised), Stripe, OpenAI,
-  Anthropic, GitHub, AWS, Google, Slack, Render, Resend, Hugging Face;
-- the exact values of this project's stored secrets, which catches keys with
-  no recognisable shape.
+  Anthropic, GitHub, AWS, Google, Slack, Render, Neon, Resend, Hugging Face,
+  Supabase;
+- the exact values of this project's stored secrets and of every stored
+  provider credential (ids, names, addresses and publishable keys excluded),
+  which catches keys with no recognisable shape.
 
 Findings block the push and name file, line and kind - never the value.
-Harmless look-alikes (fake keys in tests) go in `privacy.allow`. A finding in
-an earlier commit cannot be fixed by deleting the file: rotate the key and
-rewrite history first. For a public repository it also warns when commits carry
+Files over 2 MB, binary or unreadable files cannot be checked; they are named
+in a warning so you can check them yourself (files with a known binary
+extension - images, fonts, archives, media, `*.lock` - are skipped silently). The check fails closed: if git is
+missing, the repository is damaged or reading the history times out, it stops
+with `The privacy check could not read this repository` instead of passing.
+Harmless look-alikes (fake keys in tests) go in `privacy.allow` (globs). A
+secret in an earlier commit is not fixed by deleting the file: rotate the key
+and rewrite history. For a public repository it also warns when commits carry
 personal email addresses.
+
+---
 
 ## Masking
 
-Every line of output passes through a masker. Two layers:
+Every line of output - `--json` output and `.vibe-deploy/last-deploy.log`
+included - passes through a masker with two layers:
 
-**Known values.** Any secret read out of the credential store is registered
-and redacted wherever it appears. This is what catches opaque credentials -
-a Neon API key looks like nothing in particular.
+- **Known values.** Every secret read from the credential store (8+
+  characters) is redacted wherever it appears, as are secret-looking values
+  `vercel pull` downloads for a CLI build. This catches opaque keys, such as
+  an R2 secret.
+- **Known shapes.** Every credential shape the privacy scan knows (Stripe
+  `sk_`/`rk_`/`whsec_`, OpenAI, Anthropic, GitHub, AWS, Google, Slack, Render,
+  Neon, Resend, Hugging Face, Supabase), the password in `postgres://`,
+  `mysql://`, `mariadb://`, `mongodb://`, `redis://` and `amqp://` URLs,
+  `Bearer <token>`, and any
+  `KEY=value` / `"key": "value"` whose key contains `SECRET`, `TOKEN`,
+  `PASSWORD`, `PASSWD`, `PRIVATE_KEY`, `ACCESS_KEY`, `API_KEY`, `APIKEY`,
+  `CREDENTIAL` or `DATABASE_URL`. This catches secrets never seen before,
+  such as one echoed back in a provider's error.
 
-**Known shapes.** Patterns for `sk_live_…`, `sk_test_…`, `rk_…`, `whsec_…`,
-`ghp_…`, `github_pat_…`, `re_…`, `postgres://user:pass@host`,
-`Bearer <token>`, and `*_SECRET=` / `*_TOKEN=` / `*_API_KEY=` assignments.
-This catches secrets we have never seen - such as one echoed back inside a
-provider's own error message.
+Where two credentials must be told apart, the display shows the known prefix
+and last four characters only (`sk_test_********mnop`), and connection
+strings show user and host with the password masked.
 
-```text
-DATABASE_URL=postgres://owner:********@ep-x.aws.neon.tech/neondb
-STRIPE_SECRET_KEY=sk_live_********
-R2_SECRET_ACCESS_KEY=********
-```
-
-Where a value must be identifiable - telling two credentials apart -
-`previewSecret()` shows the prefix and last four characters only. The output
-is not reversible.
-
----
-
-## Server secrets never reach the browser
-
-Next.js inlines any variable prefixed `NEXT_PUBLIC_` into the client bundle.
-A secret there is served to every visitor, permanently; rotating the key is
-the only remedy.
-
-So the environment manifest is validated before it is pushed:
-
-- `sensitive: true` + a client-exposed prefix → **hard error**, deploy stops
-- a public-prefixed variable whose *name* looks secret → **hard error**,
-  unless the name contains `PUBLISHABLE`
-
-Client-exposed prefixes: `NEXT_PUBLIC_`, `PUBLIC_`, `VITE_`, `REACT_APP_`,
-`GATSBY_`, `EXPO_PUBLIC_`.
-
-There is no flag to disable this.
-
-Correct split for the standard stack:
-
-| Server only | Safe in the browser |
-| --- | --- |
-| `DATABASE_URL` | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` |
-| `STRIPE_SECRET_KEY` | `NEXT_PUBLIC_APP_URL` |
-| `STRIPE_WEBHOOK_SECRET` | `R2_BUCKET_NAME` |
-| `R2_ACCESS_KEY_ID` | `R2_PUBLIC_URL` |
-| `R2_SECRET_ACCESS_KEY` | `R2_ENDPOINT` |
-| `RESEND_API_KEY` | `RESEND_FROM_EMAIL` |
+Provider errors are shown, after masking. Stack traces appear only with
+`--debug` or `VIBE_DEPLOY_DEBUG=1`.
 
 ---
+
+## Secrets never reach the browser
+
+A sensitive variable with a browser-visible prefix (`NEXT_PUBLIC_`, `VITE_`,
+...) stops the deploy, and so does a browser-visible variable whose value
+looks like a credential. The rules and the prefix list are in
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#secrets-never-get-a-public-prefix);
+which variables are sensitive is in the same file.
 
 ## Configuration files cannot hold secrets
 
-`vibe.config.ts` is validated against a schema that rejects:
+`vibe.config.ts` is committed, so `env.public` and `env.backend` are
+rejected when they contain:
 
-- keys matching `SECRET|TOKEN|PASSWORD|PRIVATE_KEY|ACCESS_KEY|API_KEY|CREDENTIAL|DATABASE_URL`
-- values shaped like a live credential (`sk_live_…`, `re_…`, `ghp_…`, a
-  connection string with a password)
+- a key whose name looks secret - the same list as for
+  [public variables](ENVIRONMENT_VARIABLES.md#secrets-never-get-a-public-prefix);
+- a value shaped like a credential: any shape the privacy scan knows (Google
+  `AIza` browser keys excepted), a Supabase `service_role` JWT, `re_…`, or a
+  URL with a password.
 
-A bad paste fails at `init` or `deploy`, before it can be committed.
-
-`init` also ensures `.gitignore` covers `.env`, `.env.local`, `.env.*.local`,
-`.env.production`, `.vibe-deploy/`, `.vercel`, `*.pem` and `*.key`.
+The config fails to load, so `deploy` stops before anything is committed.
+`init` also adds `.env`, `.env.local`, `.env.*.local`, `.env.production`,
+`.vibe-deploy/`, `.vercel`, `*.pem` and `*.key` to `.gitignore`.
 
 ---
 
 ## Destructive operations
 
-**Migrations.** Generated SQL is analysed before it runs. Statements that drop
-a table, schema, database, column or type, that truncate, or that delete
-without a `WHERE` clause stop the deploy and require explicit confirmation.
-There is no config flag that turns this off - `allowDestructive` is typed as
-`false` and the schema rejects `true`.
+**Migrations.** Statements that drop a table, schema, database, column or
+type, truncate, or delete without a `WHERE` clause stop the deploy until you
+type `DELETE PRODUCTION DATA`. `migrations.allowDestructive` cannot be set to
+`true`. Non-interactive runs (including `--yes`) refuse; only `--force`
+proceeds.
 
-Under `--yes`, a destructive migration still refuses to run. Only `--force`,
-typed by a human who meant it, proceeds.
+**Credential removal.** `vibe-deploy logout` asks you to type `REMOVE` unless
+`--force` is passed (`--yes` is not enough). It deletes the local copy of
+provider credentials only - revoke tokens in each provider's dashboard.
 
-**Credential removal.** `vibe-deploy logout` always confirms, and removing
-everything requires `--all`. It deletes the local copy only - it does not
-revoke tokens. Do that in each provider's dashboard.
-
-**Existing resources.** `vibe-deploy` adopts rather than replaces. It will not
-create a second repository when the project already has a GitHub remote, will
-not re-point an existing Vercel git link, and will not delete a bucket,
-database or project it did not create.
+**Existing resources.** vibe-deploy adopts rather than replaces: it reuses an
+existing GitHub remote, never re-points a Vercel git link, and never deletes a
+repository, project, database, bucket or service. The only remote deletion is
+a Stripe webhook endpoint, when you agree to recreate it to get a new signing
+secret.
 
 ---
 
 ## Process execution
 
-Provider CLIs are invoked with `shell: false` and an argument array, so
-nothing in an argument is ever interpreted by a shell. On Windows, `.cmd`
-shims must go through `cmd.exe`, so arguments are escaped twice - once for
-`CommandLineToArgvW` and once for cmd's own metacharacters.
+Provider CLIs run with `shell: false` and an argument array, so no argument is
+interpreted by a shell. On Windows, `.cmd` shims must go through `cmd.exe`, so
+each argument is escaped twice: for `CommandLineToArgvW` and for cmd's
+metacharacters.
 
-Secrets reach child processes over stdin wherever the tool supports it
-(Windows DPAPI, libsecret), keeping them out of the process list.
-
-One known exception: the macOS `security` command takes the secret as an
-argument, so it is briefly visible to `ps` on a multi-user machine during
-`vibe-deploy setup`. There is no stdin interface for non-interactive writes.
+No secret is passed as a command-line argument, where other processes could
+read it: the keychain backends receive values on stdin, and the Vercel CLI
+gets its token in `VERCEL_TOKEN`.
 
 ---
 
 ## Network
 
-Only documented, official endpoints:
+Only the providers' official APIs, over HTTPS:
 
 | Provider | Endpoint |
 | --- | --- |
 | GitHub | `api.github.com` via `@octokit/rest` |
-| Vercel | `api.vercel.com` (REST API v2-v13) |
+| Vercel | `api.vercel.com` |
+| Render | `api.render.com/v1` |
 | Neon | `console.neon.tech/api/v2` |
 | Stripe | `api.stripe.com` via the official SDK |
-| Cloudflare R2 | `<account>.r2.cloudflarestorage.com` (S3 API) + `api.cloudflare.com` |
+| Cloudflare R2 | `<account>.r2.cloudflarestorage.com` (S3 API), `api.cloudflare.com` |
 | Resend | `api.resend.com` via the official SDK |
 
-All HTTPS. No undocumented endpoints, no scraping, no telemetry, no analytics.
-`vibe-deploy` makes no network call that is not required by the command you
-ran.
-
----
-
-## Errors
-
-Provider errors are surfaced, not swallowed - but they pass through the masker
-first, because APIs sometimes echo a credential back in a message. Stack
-traces appear only with `--debug`.
+Beyond these, vibe-deploy contacts only your own deployed site (health checks,
+`--verify` checks). No telemetry, no analytics.
 
 ---
 
 ## If a credential leaks
 
-1. Revoke it in the provider's dashboard. That is the only step that actually
-   stops an attacker.
-2. Remove the local copy: `vibe-deploy logout <provider>`.
-3. Re-run `vibe-deploy setup` with a fresh credential.
-4. Re-deploy so Vercel gets the new value: `vibe-deploy deploy`.
+1. Revoke it in the provider's dashboard - the only step that stops an
+   attacker.
+2. `vibe-deploy setup --only <provider> --reconfigure` with a new credential.
+3. `vibe-deploy deploy`, so the hosts get the new value.
 
-For Stripe webhooks, rotate in the Stripe dashboard and re-run
-`vibe-deploy deploy`; the endpoint is recreated and the new signing secret is
-pushed.
+For a leaked Stripe webhook signing secret, delete the endpoint in the Stripe
+dashboard and re-deploy: a new endpoint is created and its new secret pushed.
 
 ---
 
 ## Reporting
 
-Found a way to make this tool leak a credential, print one, or commit one?
-Please open a security advisory on the repository rather than a public issue.
+Found a way to make this tool leak, print or commit a credential? Please open
+a security advisory on the repository rather than a public issue.
