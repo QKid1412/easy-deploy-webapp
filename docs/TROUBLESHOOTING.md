@@ -66,7 +66,8 @@ and every configured provider, and prints a fix for each problem. Add
 | `Vercel deployment error` / `Vercel deployment canceled` | The build on Vercel failed; open the printed inspector URL. `vibe-deploy env` shows which variables it should have. |
 | `Timed out waiting for the Vercel build` / `Timed out waiting for the Render deploy` | Not a network problem: vibe-deploy stopped waiting (20 / 30 minutes), but the build or release may still finish. Check the dashboard; deploy again if it failed. |
 | `Cannot deploy without a build source` | No Vercel CLI and no GitHub repository: `npm i -g vercel`, or enable GitHub. |
-| `Could not verify the deployment: …` (warning) | The deploy worked, but neither `healthCheckPath` (default `/api/health`) nor `/` answered successfully. Open the URL and check Vercel's runtime logs. |
+| `Could not verify the deployment: …` (warning) | The deploy worked, but neither `healthCheckPath` (`init` writes `/` for a static site) nor `/` answered successfully. Open the URL and check Vercel's runtime logs. |
+| `Could not verify the backend: …` (warning) | The backend did not answer its `healthCheckPath` (with none set: answered nothing below 500 at `/`). Read the Render logs. |
 | `<KEY> uses {{backend.url}}, which is not known yet` | The backend does not exist yet (a backend setting cannot use its own address on the first deploy). Deploy again. |
 | `The new version is built but not live yet` | Production was rolled back, so Vercel no longer moves it to new deployments, and promoting this one failed. `npx vercel promote <deployment-id>` (printed), or Vercel dashboard → Deployments → the newest → Promote. |
 
@@ -92,7 +93,12 @@ and every configured provider, and prints a fix for each problem. Add
 | `Render needs payment details for this plan` | Add a payment method in Render, or use the free plan (no disk). |
 | `Render could not create the service` | Often Render cannot see the repository: connect GitHub at <https://dashboard.render.com/u/settings#git-providers> and allow it. |
 | `The backend needs a GitHub repository to build from` | Set `services.github: true`. |
-| `Render deploy build failed` / `pre deploy failed` / `update failed` | Build, pre-deploy command (often migrations; the previous version keeps running) or start/health check failed. Read the logs at the printed link. |
+| `Render deploy build failed` / `pre deploy failed` / `update failed` | Build, pre-deploy command (often migrations; the previous version keeps running) or start/health check failed. Read the logs at the printed link. A health check path that returns 404 fails every deploy: set `backend.render.healthCheckPath` to a route the app has, or remove it (Render then checks the port) - see [PROVIDERS.md](PROVIDERS.md#how-a-project-is-detected). |
+| `The backend build installs no PostgreSQL driver …` (dry run, Final Check) | The app would crash on its first query (`No module named 'psycopg2'`). Install the requirements file the warning names, or add `psycopg[binary]` to `requirements.txt`. |
+| `database.neon.urlScheme is not set …` (dry run, Final Check) | SQLAlchemy reads Neon's `postgresql://` as a driver the backend may not install. Set the scheme the warning names - see [PROVIDERS.md](PROVIDERS.md#python-backends-sqlalchemy). |
+| `<KEY> is not set: the backend's default … is a placeholder …` / `… does not start without it` (dry run) | Add `{ key: "<KEY>", app: "backend" }` to `secrets`, then `vibe-deploy secrets set <KEY>`. |
+| `The backend reads CORS_ORIGINS, which nothing sets …` / `The website reads VITE_API_BASE_URL, which nothing sets …` (dry run) | Add the line the warning prints to `env.backend` / `env.public` - see [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#connecting-the-website-and-the-backend). |
+| `SettingsError: error parsing value for field "cors_origins"` (Render logs) | pydantic-settings reads `list[...]` fields as JSON. Use `CORS_ORIGINS: '["{{web.url}}"]'`, not a bare URL. |
 
 ## Database
 

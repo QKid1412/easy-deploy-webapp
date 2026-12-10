@@ -101,7 +101,11 @@ export const renderServiceSchema = z
     dockerCommand: z.string().optional(),
     /** Runs before each release, e.g. database migrations. */
     preDeployCommand: z.string().optional(),
-    healthCheckPath: z.string().startsWith('/').default('/'),
+    /**
+     * Path Render probes before routing traffic to a new deploy (any 2xx/3xx
+     * passes). Left out, Render only checks that the port accepts connections.
+     */
+    healthCheckPath: z.string().startsWith('/').optional(),
     plan: z.string().default('starter'),
     region: z.enum(RENDER_REGIONS).default('oregon'),
     numInstances: z.number().int().min(1).default(1),
@@ -219,6 +223,16 @@ export const vibeConfigSchema = z.object({
           pooled: z.boolean().default(true),
           /** Which app connects to the database. A separate API usually does; the website then needs no URL. */
           app: z.enum(APP_TARGETS).default('web'),
+          /**
+           * Scheme for the backend's connection strings, e.g. "postgresql+psycopg"
+           * (SQLAlchemy picks its driver from it). "postgresql+asyncpg" also turns
+           * sslmode into ssl=require and drops channel_binding, which asyncpg
+           * rejects. The website always gets "postgresql://".
+           */
+          urlScheme: z
+            .string()
+            .regex(/^postgres(?:ql)?(?:\+[a-z0-9_]+)?$/, 'Use a scheme like "postgresql+psycopg" (no "://")')
+            .optional(),
           /** Variable names the app reads. */
           variables: z
             .object({
@@ -583,8 +597,15 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     });
   }
 
+  if (config.database?.neon.urlScheme && config.database.neon.app === 'web') {
+    issues.push({
+      path: 'database.neon.urlScheme',
+      message: 'urlScheme only changes the backend\'s connection strings, but database.neon.app is "web". Set app to "backend" or "both", or remove urlScheme.',
+    });
+  }
+
   const previewBranch = neonPreviewBranch(config);
-  if (previewBranch !== null && previewBranch === (config.database?.neon.branch ?? 'main')) {
+  if (previewBranch !== null && previewBranch ===(config.database?.neon.branch ?? 'main')) {
     issues.push({
       path: 'database.neon.previewBranch',
       message: `The preview branch must differ from the production branch ("${previewBranch}"). Pick another name, or set it to false.`,

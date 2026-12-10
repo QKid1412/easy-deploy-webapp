@@ -40,6 +40,7 @@ import { inGitHubActions } from '../ci/runner.js';
 import { warnIfCiBundleStale } from '../ci/bundle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
 import { backupBeforeMigrating } from '../providers/neon/backup.js';
+import { standardPostgresUrl } from '../providers/neon/url.js';
 import {
   migratesPreviewBranch,
   migrationBackups,
@@ -51,7 +52,7 @@ import {
 } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type NeonBackupState, type ProjectState } from './state.js';
-import { verifyDeployment } from './verify.js';
+import { backendProbe, verifyDeployment } from './verify.js';
 
 /** Coarse pipeline stages, as reported to `onProgress`. */
 export type DeployStepId =
@@ -316,7 +317,7 @@ async function runStages(
     const unset = config.secrets.filter((secret) => !secret.optional && !stored.has(secret.key));
     if (unset.length > 0) {
       plan.warnings.unshift(
-        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: vibe-deploy secrets set <KEY>`,
+        `Secrets not set on this machine: ${unset.map((secret) => secret.key).join(', ')}. Run: ${unset.map((secret) => `vibe-deploy secrets set ${secret.key}`).join(', then ')}`,
       );
     }
     if (missing.length > 0) {
@@ -432,7 +433,12 @@ async function runStages(
     const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
     // A preview deploy migrates the preview branch, never production.
     const preview = migratesPreviewBranch(config, options.target);
-    const production = (key: string) => backendManifest?.get(key)?.value ?? webManifest?.get(key)?.value;
+    // The website's copy, else the backend's as a plain postgresql:// URL
+    // (database.neon.urlScheme may have given the backend a driver scheme).
+    const production = (key: string) => {
+      const value = webManifest?.get(key)?.value ?? backendManifest?.get(key)?.value;
+      return value === undefined ? undefined : standardPostgresUrl(value);
+    };
     const databaseUrl = preview
       ? previewDatabaseUrl(webManifest, names)
       : production(names.direct) ?? production(names.pooled);
@@ -569,9 +575,12 @@ async function runStages(
   const check = options.verify ?? verifyDeployment;
   let healthy = true;
   if (backendUrl) {
-    const health = await check(backendUrl, config.backend?.render.healthCheckPath ?? '/');
+    const probe = backendProbe(config);
+    const health = await check(backendUrl, probe.path, probe.options);
     healthy &&= health.reachable;
-    if (health.reachable) logger.success(`Backend verified (${health.status} in ${health.durationMs}ms)`);
+    if (health.reachable) {
+      logger.success(probe.options.anyResponse ? `Backend is answering (${health.durationMs}ms)` : `Backend verified (${health.status} in ${health.durationMs}ms)`);
+    }
     else logger.warn(`Could not verify the backend: ${health.message}`);
   }
   if (webUrl) {

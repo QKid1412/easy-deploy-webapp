@@ -12,7 +12,7 @@ import { logger, colors } from '../../core/logger.js';
 import { loadConfig, requireConfig } from '../../config/load.js';
 import type { VibeConfig } from '../../config/schema.js';
 import { readState, type ProjectState } from '../../deployment/state.js';
-import { verifyDeployment } from '../../deployment/verify.js';
+import { backendProbe, verifyDeployment, type VerifyOptions } from '../../deployment/verify.js';
 import { listConfiguredProviders } from '../../credentials/manager.js';
 import type { ProviderId } from '../../credentials/types.js';
 import { allProviders, enabledProviders } from '../../providers/registry.js';
@@ -69,11 +69,13 @@ export async function serviceStatuses(config: VibeConfig | null): Promise<Servic
 }
 
 /** Where the app is live, and the path a health check asks for. A backend-only project is reached through its Render address. */
-export function productionTarget(config: VibeConfig, state: ProjectState): { url?: string; healthPath: string } {
+export function productionTarget(config: VibeConfig, state: ProjectState): { url?: string; healthPath: string; options: VerifyOptions } {
   const website = config.deployment.provider === 'vercel';
+  const backend = backendProbe(config);
   return {
     url: website ? state.vercel?.productionUrl : state.render?.url,
-    healthPath: website ? config.healthCheckPath : (config.backend?.render.healthCheckPath ?? '/'),
+    healthPath: website ? config.healthCheckPath : backend.path,
+    options: website ? {} : backend.options,
   };
 }
 
@@ -118,9 +120,9 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   }));
 
   // --- Production ----------------------------------------------------------
-  const { url, healthPath } = productionTarget(config, state);
+  const { url, healthPath, options: probeOptions } = productionTarget(config, state);
   let health: Awaited<ReturnType<typeof verifyDeployment>> | null = null;
-  if (url && !options.offline) health = await verifyDeployment(url, healthPath);
+  if (url && !options.offline) health = await verifyDeployment(url, healthPath, probeOptions);
 
   if (options.json) {
     logger.json({

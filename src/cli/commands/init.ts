@@ -13,6 +13,7 @@ import { ensureGitignore, writeConfigFile } from '../../config/generate.js';
 import { readGlobalConfig } from '../../config/global.js';
 import { parseConfig, type VibeConfig } from '../../config/schema.js';
 import { DISPLAY_SIGNALS, detectProject, type DetectionResult } from '../../detection/detect.js';
+import { backendRequiredSettings } from '../../detection/requirements.js';
 import { getCredentials, listConfiguredProviders } from '../../credentials/manager.js';
 import { NEON_REGIONS } from '../../providers/neon/client.js';
 import { detectPrisma, prismaVariables } from '../../migrations/prisma.js';
@@ -268,7 +269,8 @@ async function backendSettings(
   const backend = detection.backend as NonNullable<DetectionResult['backend']>;
   const base = {
     rootDirectory: backend.rootDirectory,
-    healthCheckPath: '/',
+    // A route the code really has; none found = Render checks the port instead.
+    ...(backend.healthCheckPath ? { healthCheckPath: backend.healthCheckPath } : {}),
   };
 
   if (backend.runtime === 'docker') {
@@ -337,7 +339,7 @@ export async function buildConfig(
     secrets: current?.secrets ?? [],
     env: current?.env,
     marketing: current?.marketing,
-    healthCheckPath: current?.healthCheckPath ?? '/api/health',
+    healthCheckPath: current?.healthCheckPath ?? detection.webHealthCheckPath,
   };
 
   // --- Backend (Render) ----------------------------------------------------
@@ -345,6 +347,26 @@ export async function buildConfig(
     draft.backend = current.backend;
   } else if (detection.backend) {
     draft.backend = { provider: 'render', render: await backendSettings(detection, options) };
+  }
+
+  // --- Settings no provider supplies (a new project only) -------------------
+  if (!current && draft.backend) {
+    // The website's address for the backend's CORS setting, the backend's for
+    // the website's API setting: filled in during the deploy.
+    const wiring = hosting === 'vercel' ? detection.wiring : { public: {}, backend: {} };
+    if (Object.keys(wiring.public).length > 0 || Object.keys(wiring.backend).length > 0) {
+      draft.env = { public: wiring.public, backend: wiring.backend };
+    }
+    // Values the backend cannot run safely without become secrets, so the
+    // deploy asks for them instead of starting the app without them.
+    draft.secrets = backendRequiredSettings(detection).map((setting) => ({
+      key: setting.key,
+      app: 'backend',
+      description:
+        setting.reason === 'insecure-default'
+          ? `The code's default (in ${setting.where}) is a placeholder anyone can read - use a long random value.`
+          : `The backend does not start without it (${setting.where}).`,
+    }));
   }
 
   // --- GitHub --------------------------------------------------------------
@@ -384,7 +406,11 @@ export async function buildConfig(
   // --- Neon ----------------------------------------------------------------
   if (services.database === 'neon') {
     let projectId = current?.database?.neon.projectId;
-    let region = current?.database?.neon.region ?? globalConfig.defaults.neonRegion;
+    const app = current?.database?.neon.app ?? detection.databaseApp;
+    const render = (draft.backend as { render?: { region?: string } } | undefined)?.render;
+    // A backend that queries the database should sit next to it.
+    const nearBackend = render && app !== 'web' ? NEON_REGION_NEAR_RENDER[render.region ?? 'oregon'] : undefined;
+    let region = current?.database?.neon.region ?? nearBackend ?? globalConfig.defaults.neonRegion;
 
     if (options.interactive) {
       ui.heading('Neon');
@@ -431,7 +457,9 @@ export async function buildConfig(
         previewBranch: current?.database?.neon.previewBranch ?? 'preview',
         databaseName: current?.database?.neon.databaseName ?? 'neondb',
         pooled: current?.database?.neon.pooled ?? true,
-        app: current?.database?.neon.app ?? detection.databaseApp,
+        app,
+        // The backend's SQLAlchemy driver scheme; an existing block is kept as it is.
+        urlScheme: current?.database ? current.database.neon.urlScheme : app !== 'web' ? detection.backend?.databaseUrlScheme : undefined,
         variables: await neonVariables(
           projectRoot,
           services,
@@ -675,6 +703,29 @@ async function writeConfiguration(
   if (config.services.storage === 'r2') logger.print(`  ${colors.green('✓')} Cloudflare R2`);
   if (config.services.email === 'resend') logger.print(`  ${colors.green('✓')} Resend`);
 
+  const wired = [...Object.entries(config.env?.public ?? {}), ...Object.entries(config.env?.backend ?? {})].filter(([, value]) =>
+    /\{\{\s*(web|backend)\.url\s*\}\}/.test(value),
+  );
+  if (wired.length > 0) {
+    logger.print('');
+    logger.print(colors.dim('Connected automatically (filled in during the deploy):'));
+    for (const [key, value] of wired) logger.print(`  ${key} = ${value}`);
+  }
+  if (config.backend?.render.runtime !== 'docker' && config.backend && !config.backend.render.healthCheckPath) {
+    logger.print('');
+    logger.info('No health route found in the backend - Render will check that it accepts connections instead.');
+  }
+  const backendUsesDatabase = config.services.database === 'neon' && config.database?.neon.app !== 'web';
+  for (const note of backendUsesDatabase ? (detection.backend?.notes ?? []) : []) {
+    logger.print('');
+    logger.warn(note);
+  }
+  if (config.secrets.length > 0) {
+    logger.print('');
+    logger.print(colors.dim('Values only you can provide (stored in your keychain, never in the project):'));
+    for (const secret of config.secrets) logger.print(`  ${colors.cyan(`vibe-deploy secrets set ${secret.key}`)}`);
+  }
+
   if (!detection.hasGitRepo) {
     logger.print('');
     logger.info('No git repository yet - one will be initialised on first deploy.');
@@ -690,6 +741,15 @@ async function writeConfiguration(
 
   return 0;
 }
+
+/** The Neon region closest to each Render region. */
+export const NEON_REGION_NEAR_RENDER: Record<string, string> = {
+  oregon: 'aws-us-west-2',
+  ohio: 'aws-us-east-2',
+  virginia: 'aws-us-east-1',
+  frankfurt: 'aws-eu-central-1',
+  singapore: 'aws-ap-southeast-1',
+};
 
 /** A service's app is written only when it is not the default (the website). */
 function serviceApp(app: 'web' | 'backend' | 'both'): 'backend' | 'both' | undefined {

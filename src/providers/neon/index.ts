@@ -40,6 +40,7 @@ import {
   neonClient,
   regionLabel,
 } from './client.js';
+import { withUrlScheme } from './url.js';
 
 class NeonProvider implements Provider {
   readonly id = 'neon' as const;
@@ -490,7 +491,7 @@ class NeonProvider implements Provider {
       });
     }
 
-    return specs;
+    return specs.flatMap((spec) => forBackendDriver(spec, settings?.urlScheme));
   }
 
   /**
@@ -512,6 +513,30 @@ class NeonProvider implements Provider {
       fix: ['Run: vibe-deploy deploy', 'Or set database.neon.previewBranch to false in vibe.config.ts to give every environment the production database.'],
     });
   }
+}
+
+/**
+ * With database.neon.urlScheme, the backend's copy of a connection string
+ * uses that scheme (its SQLAlchemy driver); the website's keeps
+ * `postgresql://`. With app "both" the variable is split in two, one per app.
+ */
+function forBackendDriver(spec: EnvVarSpec, scheme: string | undefined): EnvVarSpec[] {
+  if (!scheme || spec.app === 'web' || !spec.app) return [spec];
+  const convert = (value: string) => {
+    const converted = withUrlScheme(value, scheme);
+    registerSecret(converted);
+    return converted;
+  };
+  const backend: EnvVarSpec = {
+    ...spec,
+    app: 'backend',
+    value: convert(spec.value),
+    ...(spec.valueByTarget
+      ? { valueByTarget: Object.fromEntries(Object.entries(spec.valueByTarget).map(([target, value]) => [target, value ? convert(value) : value])) }
+      : {}),
+    description: `${spec.description ?? ''} The backend gets it as ${scheme}://.`.trim(),
+  };
+  return spec.app === 'both' ? [{ ...spec, app: 'web' }, backend] : [backend];
 }
 
 /** The preview branch create hit the plan's branch limit; null for other errors. */

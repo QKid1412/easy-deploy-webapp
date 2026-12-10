@@ -15,7 +15,7 @@ target being deployed.
 
 | Variable | From | Sensitive | App | Set when |
 | --- | --- | --- | --- | --- |
-| `DATABASE_URL` | Neon, pooled (direct if `pooled: false`); [which branch](#which-database-each-target-gets) | yes | `database.neon.app` (default web) | Neon enabled |
+| `DATABASE_URL` | Neon, pooled (direct if `pooled: false`); [which branch](#which-database-each-target-gets); the backend's copy in `database.neon.urlScheme` ([Python backends](PROVIDERS.md#python-backends-sqlalchemy)) | yes | `database.neon.app` (default web) | Neon enabled |
 | `DATABASE_URL_UNPOOLED` | Neon, direct - for migrations | yes | same | `pooled` is true (the default) |
 | `DIRECT_URL` (Prisma) | the direct URL above, under the name a Prisma schema's `directUrl = env("DIRECT_URL")` reads: `init` sets `database.neon.variables.direct` to it ([Prisma ORM](PROVIDERS.md#prisma-orm)) | yes | same | as `DATABASE_URL_UNPOOLED`, which it replaces |
 | `STRIPE_SECRET_KEY` | Stripe, the project's environment | yes | `payments.stripe.app` (default) | Stripe enabled |
@@ -28,13 +28,35 @@ target being deployed.
 | `RESEND_FROM_EMAIL` | `email.resend.fromEmail`, else the setup default | no | same | Resend enabled |
 | `NEXT_PUBLIC_APP_URL` | the Vercel production URL | no | default | Vercel enabled and the URL is known |
 | your `secrets` | `vibe-deploy secrets set KEY` (OS keychain) | yes | `secrets[].app` (default web) | value stored (a missing required one stops the deploy) |
-| your `env.public` / `env.backend` | `vibe.config.ts`; `{{web.url}}` / `{{backend.url}}` filled in | no | web / backend | declared |
+| your `env.public` / `env.backend` | `vibe.config.ts`; `{{web.url}}` / `{{backend.url}}` filled in ([connecting the apps](#connecting-the-website-and-the-backend)) | no | web / backend | declared |
 
 The `app` settings take `"web"`, `"backend"` or `"both"`; naming an app the
 project does not have is a config error. The Neon names are configurable:
 `database.neon.variables.pooled` / `.direct`.
 `NEXT_PUBLIC_APP_URL` and the Stripe publishable key always use the
 `NEXT_PUBLIC_` prefix, whatever the framework.
+
+### Connecting the website and the backend
+
+`env.public` and `env.backend` values may contain `{{web.url}}` (the
+website's production address) and `{{backend.url}}` (the Render service's
+address), without a trailing slash, anywhere in the value. The backend is
+created and its environment pushed before the website's, so the website's
+build already has the backend's address. Render has one environment, so a
+preview deploy's backend still gets the production `{{web.url}}`.
+
+When a project has both a website and a backend, `init` writes:
+
+| The code reads | Written |
+| --- | --- |
+| a public variable for the API address: `<prefix>` + a name with `API`, `BACKEND` or `SERVER`, ending in `URL`, `URI`, `ORIGIN`, `HOST`, `ENDPOINT`, `BASE` or `ROOT` (`VITE_API_BASE_URL`, `NEXT_PUBLIC_API_URL`...; not `..._DEV_...`, `..._KEY`) | `env.public.<NAME>: "{{backend.url}}"` |
+| a backend setting for allowed origins: `CORS_ORIGINS`, `CORS_ORIGIN`, `CORS_ALLOW(ED)_ORIGINS`, `BACKEND_CORS_ORIGINS`, `ALLOWED_ORIGINS`, `FRONTEND_URL`, `WEB_URL`, `CLIENT_URL` (and `_ORIGIN`) - from `.env.example`, `os.environ` or a pydantic-settings field, any case | `env.backend.<NAME>: "{{web.url}}"` |
+| the same, as a pydantic-settings field typed `list[...]`, `set[...]`, `tuple[...]` (decoded as JSON before validators run) | `env.backend.<NAME>: '["{{web.url}}"]'` |
+
+These are not reported as settings you must provide, nor are Vite's
+built-ins (`DEV`, `PROD`, `MODE`, `BASE_URL`, `SSR`), `NODE_ENV`, names with
+a `DEV` word, or variables only tests set. A configuration missing them gets
+a `deploy --dry-run` warning with the line to add.
 
 ### Which database each target gets
 

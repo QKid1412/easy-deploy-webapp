@@ -42,7 +42,7 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   const state = await readState(projectRoot);
   say(`${colors.dim('App:')}           ${config.projectName}`);
 
-  const { url, healthPath } = productionTarget(config, state);
+  const { url, healthPath, options: probeOptions } = productionTarget(config, state);
   if (url) say(`${colors.dim('Live at:')}       ${colors.cyan(url)}`);
   else say(`${colors.dim('Live at:')}       ${colors.dim('not deployed yet')}`);
   if (state.lastDeployAt) {
@@ -53,7 +53,7 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   blank();
 
   if (url && !options.offline) {
-    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, healthPath));
+    const health = await ui.withSpinner('Checking your website', () => verifyDeployment(url, healthPath, probeOptions));
     if (health.reachable) done('Website is up and responding');
     else caution("Website isn't responding right now - it may be waking up. Try again in a minute.");
     blank();

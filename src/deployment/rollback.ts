@@ -37,7 +37,7 @@ import {
   type RollbackState,
   type RollbackVersionState,
 } from './state.js';
-import { verifyDeployment } from './verify.js';
+import { backendProbe, verifyDeployment } from './verify.js';
 import { inGitHubActions } from '../ci/runner.js';
 import { isReadOnlyStore } from '../credentials/store.js';
 import { migrationLabel } from '../migrations/common.js';
@@ -738,9 +738,10 @@ async function executeRollback(
   let healthy: boolean | undefined;
   const after = await readState(options.projectRoot);
   if (plan.backend && after.render?.url) {
-    const health = await check(after.render.url, config.backend?.render.healthCheckPath ?? '/');
+    const probe = backendProbe(config);
+    const health = await check(after.render.url, probe.path, probe.options);
     healthy = health.reachable;
-    if (health.reachable) logger.success(`Backend responding (${health.status})`);
+    if (health.reachable) logger.success(probe.options.anyResponse ? 'Backend responding' : `Backend responding (${health.status})`);
     else logger.warn(`The backend is not responding yet: ${health.message}`);
   }
   if (plan.website && after.vercel?.productionUrl) {

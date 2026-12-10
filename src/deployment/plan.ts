@@ -17,6 +17,7 @@ import type { DeploymentContext, PlannedAction } from '../providers/types.js';
 import { detectDrizzle } from '../migrations/drizzle.js';
 import { detectPrisma, prismaProviderProblem, prismaVariableWarning } from '../migrations/prisma.js';
 import { ormTitle } from '../migrations/orm.js';
+import { backendDatabaseWarnings, backendSettingsWarnings } from './backend-checks.js';
 import { hasCommand } from '../utils/exec.js';
 import { readGitState } from '../utils/git.js';
 import { marketingEnvSpecs, marketingPlanActions } from '../marketing/integrations.js';
@@ -134,6 +135,10 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
       );
     }
   }
+
+  // What the backend's code needs that the configuration does not give it.
+  warnings.push(...(await backendDatabaseWarnings(context.projectRoot, config)));
+  warnings.push(...(await backendSettingsWarnings(context.projectRoot, config)).map((warning) => warning.message));
 
   const git = await readGitState(context.projectRoot);
   if (!git.installed) warnings.push('git is not installed - the repository steps will fail.');

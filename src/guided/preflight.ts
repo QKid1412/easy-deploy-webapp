@@ -38,6 +38,7 @@ import { hasCommand, run, runCapture } from '../utils/exec.js';
 import { readText } from '../utils/fs.js';
 import { readGitState } from '../utils/git.js';
 import { inspectAnalytics, manualInstructions } from '../analytics/vercel-analytics.js';
+import { backendDatabaseWarnings, backendSettingsWarnings, configuredNames } from '../deployment/backend-checks.js';
 import { blank, say } from './shared.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -294,6 +295,15 @@ async function databaseChecks(
 ): Promise<PreflightCheck[]> {
   if (config.services.database !== 'neon') return [];
   const checks: PreflightCheck[] = [{ group: 'Database', label: 'Connection available', status: 'ok' }];
+  // The backend must install a PostgreSQL driver and name it in the URL.
+  for (const warning of await backendDatabaseWarnings(projectRoot, config)) {
+    checks.push({
+      group: 'Database',
+      label: 'Backend database driver',
+      status: 'warn',
+      detail: warning,
+    });
+  }
 
   if (config.services.orm === 'none') return checks;
 
@@ -388,8 +398,15 @@ async function databaseChecks(
   return checks;
 }
 
-async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
+async function securityChecks(projectRoot: string, config: VibeConfig, analysis: ProjectAnalysis): Promise<PreflightCheck[]> {
   const checks: PreflightCheck[] = [];
+  // Names vibe.config.ts already supplies, and required backend settings
+  // (reported on their own below, with what to do), are not "unmanaged".
+  const configured = configuredNames(config);
+  const settingWarnings = await backendSettingsWarnings(projectRoot, config);
+  const required = new Set(analysis.requiredSettings.map((setting) => setting.key));
+  const reported = new Set(settingWarnings.map((warning) => warning.key));
+  const unmanaged = analysis.unmanagedEnvVars.filter((name) => !configured.has(name) && !required.has(name) && !reported.has(name));
 
   const gitignore = (await readText(join(projectRoot, '.gitignore'))) ?? '';
   const missingIgnores = GITIGNORE_ENTRIES.filter((entry) => entry.startsWith('.env') && !gitignore.includes(entry));
@@ -430,14 +447,18 @@ async function securityChecks(projectRoot: string, analysis: ProjectAnalysis): P
     checks.push({ group: 'Security', label: 'Secrets not committed', status: 'ok' });
   }
 
-  if (analysis.unmanagedEnvVars.length > 0) {
+  for (const warning of settingWarnings) {
+    checks.push({ group: 'Security', label: `${warning.key} not set`, status: 'warn', detail: warning.message });
+  }
+
+  if (unmanaged.length > 0) {
     checks.push({
       group: 'Security',
       label: 'Production variables configured',
       status: 'warn',
-      detail: `Your app also uses ${analysis.unmanagedEnvVars.length} setting${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} I can't create (${analysis.unmanagedEnvVars.slice(0, 4).join(', ')}${analysis.unmanagedEnvVars.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} won't work until ${analysis.unmanagedEnvVars.length === 1 ? "it's" : "they're"} added. List ${analysis.unmanagedEnvVars.length === 1 ? 'it' : 'them'} under "secrets" in vibe.config.ts and I'll ask for the value${analysis.unmanagedEnvVars.length === 1 ? '' : 's'} on the next deploy.`,
+      detail: `Your app also uses ${unmanaged.length} setting${unmanaged.length === 1 ? '' : 's'} I can't create (${unmanaged.slice(0, 4).join(', ')}${unmanaged.length > 4 ? ', ...' : ''}). The app will deploy, but features that need ${unmanaged.length === 1 ? 'it' : 'them'} won't work until ${unmanaged.length === 1 ? "it's" : "they're"} added. List ${unmanaged.length === 1 ? 'it' : 'them'} under "secrets" in vibe.config.ts and I'll ask for the value${unmanaged.length === 1 ? '' : 's'} on the next deploy.`,
     });
-  } else {
+  } else if (settingWarnings.length === 0) {
     checks.push({ group: 'Security', label: 'Production variables configured', status: 'ok' });
   }
   return checks;
@@ -526,7 +547,7 @@ export async function runPreflight(
     ...(await serviceChecks(config, options.live ?? true)),
     ...unmetNeeds(config, analysis),
     ...(await databaseChecks(projectRoot, config, options.target ?? 'production')),
-    ...(await securityChecks(projectRoot, analysis)),
+    ...(await securityChecks(projectRoot, config, analysis)),
     ...(await buildChecks(projectRoot, config, analysis)),
   ];
   const blockers = checks.filter((check) => check.status === 'fail');

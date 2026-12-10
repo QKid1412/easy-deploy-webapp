@@ -125,8 +125,12 @@ deployment: {
   domains: [],
   analytics: true
 },
-healthCheckPath: "/api/health"  // probed after deploy (falls back to "/")
+healthCheckPath: "/"  // probed after deploy (falls back to "/")
 ```
+
+`init` writes `"/"` for a static site (Vite, Create React App, Astro, plain
+HTML), which has no server route, and for Next.js unless the app has an
+`/api/health` route; left out of the file, it is `/api/health`.
 
 ---
 
@@ -167,7 +171,7 @@ backend: {
     buildCommand: "pip install -r requirements.txt",   // required unless docker
     startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
     preDeployCommand: "alembic upgrade head",          // paid plans only
-    healthCheckPath: "/api/v1/health",                 // default "/"
+    healthCheckPath: "/api/v1/health",                 // left out: Render checks the port
     plan: "starter",             // default; "free" sleeps, no disk or pre-deploy
     region: "oregon",            // oregon | ohio | virginia | frankfurt | singapore
     numInstances: 1,
@@ -211,6 +215,26 @@ export default {
   FastAPI/Starlette → `uvicorn <module>:app`, Flask → `gunicorn <module>:app`,
   otherwise `python main.py` (or `app.py`, `server.py`, `bot.py`). If none is
   found, `init` asks once (or reads `VIBE_DEPLOY_START_COMMAND`).
+- **The health check:** a GET route named `health`, `healthz`,
+  `healthcheck`, `livez`, `readyz`, `status` or `ping`, optionally under
+  `/api` and/or `/v<n>` - on the app itself, on a FastAPI `APIRouter` /
+  Flask `Blueprint` whose prefixes and `include_router` chain can be
+  followed, a Starlette `Route`, or the Django project's `urls.py`. Else `/`
+  when the app has that route. Else none: Render then only checks that the
+  port accepts connections, and the post-deploy check counts any answer below
+  500 from `/` as up. Render fails a deploy whose health path answers 4xx/5xx,
+  so a route is never guessed.
+- **The requirements file:** when the code uses a database library
+  (SQLAlchemy, SQLModel, Alembic, dj-database-url, databases, Tortoise,
+  Peewee) and `requirements.txt` installs no PostgreSQL driver (`psycopg`,
+  `psycopg2`, `asyncpg`, `pg8000`), `init` installs the first other
+  `requirements-*.txt` or `requirements/*.txt` that does (names with
+  postgres/pg, then prod, first; dev/test/docs files never):
+  `pip install -r requirements-postgres.txt`, plus `-r requirements.txt` when
+  that file does not include it. In `pyproject.toml` an optional extra with
+  the driver is installed (`pip install '.[postgres]'`). With no driver
+  anywhere, `init`, `deploy --dry-run` and the Final Check name the one to
+  add.
 - **Which app uses Stripe, R2 and Resend:** when the Python backend depends
   on `stripe`, `boto3` or `resend`, `init` sets that block's `app` to
   `"backend"` (`"both"` if the website uses it too).
@@ -234,6 +258,15 @@ env: {
   required: ["CLERK_SECRET_KEY"]   // deploy stops if nothing supplies it
 }
 ```
+
+For a new project with a Python backend, `init` declares as `secrets` the
+settings the backend cannot run safely without: a pydantic-settings field or
+`os.environ["X"]` with no default, and a secret-looking setting (`SECRET`,
+`TOKEN`, `PASSWORD`, `..._KEY`...) whose default is written in the code. A
+config without them gets a `deploy --dry-run` warning with the exact
+`vibe-deploy secrets set` command. `init` also fills in `env.public` /
+`env.backend` with the website and backend addresses - see
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#connecting-the-website-and-the-backend).
 
 ```bash
 vibe-deploy secrets                        # which are set on this computer
@@ -288,14 +321,40 @@ database: {
     databaseName: "neondb",
     pooled: true,
     app: "web",            // "web" | "backend" | "both": who connects
+    urlScheme: "postgresql+psycopg", // optional: the backend's copy only
     variables: { pooled: "DATABASE_URL", direct: "DATABASE_URL_UNPOOLED" }
   }
 }
 ```
 
-Region ids: `aws-us-east-1`, `aws-us-east-2`, `aws-us-west-2`,
+**Region.** When `init` creates the block for a project whose Render backend
+uses the database, it picks the Neon region next to the Render one: oregon →
+`aws-us-west-2`, ohio → `aws-us-east-2`, virginia → `aws-us-east-1`,
+frankfurt → `aws-eu-central-1`, singapore → `aws-ap-southeast-1`. Otherwise
+the setup default. An existing region is never changed (a project cannot
+move region). Region ids: `aws-us-east-1`, `aws-us-east-2`, `aws-us-west-2`,
 `aws-ca-central-1`, `aws-eu-central-1`, `aws-eu-west-2`,
 `aws-ap-southeast-1`, `aws-ap-southeast-2`, `azure-eastus2`, `azure-gwc`.
+
+### Python backends (SQLAlchemy)
+
+SQLAlchemy picks its driver from the URL scheme, and `postgresql://` means
+psycopg2 in SQLAlchemy 2.0 but psycopg 3 in 2.1. So for a Python backend
+that uses SQLAlchemy (or SQLModel, Flask-SQLAlchemy, Alembic), `init` sets
+`urlScheme` from the driver the build installs:
+
+| Driver installed | `urlScheme` |
+| --- | --- |
+| psycopg2 / psycopg2-binary | `postgresql+psycopg2` |
+| psycopg (3) | `postgresql+psycopg` |
+| asyncpg, with `create_async_engine` in the code | `postgresql+asyncpg`; also `sslmode=require` becomes `ssl=require` and `channel_binding` is dropped, because SQLAlchemy passes them to `asyncpg.connect()`, which accepts neither |
+| pg8000, or asyncpg with a sync engine | none: a warning says what to change |
+
+The scheme applies to every value the backend gets (production, and the
+preview branch's where it has one); the website, and migrations run by
+vibe-deploy, keep `postgresql://`. With `app: "both"` each app gets its own
+copy. Setting `urlScheme` with `app: "web"` is a config error. `deploy
+--dry-run` warns when a SQLAlchemy backend has no `urlScheme`.
 
 ---
 

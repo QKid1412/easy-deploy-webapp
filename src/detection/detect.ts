@@ -15,6 +15,7 @@ import { slugify } from '../utils/slug.js';
 import type { VibeConfig } from '../config/schema.js';
 import { parseDatasource } from '../migrations/prisma.js';
 import { FRONTEND_DIRS, PYTHON_DATABASE_PACKAGES, detectBackend, type DetectedBackend } from './backend.js';
+import { detectWiring, websiteHealthPath, type EnvWiring } from './wiring.js';
 
 export interface PackageJson {
   name?: string;
@@ -77,6 +78,10 @@ export interface DetectionResult {
   databaseApp: 'web' | 'backend' | 'both';
   /** Which deployed app uses each service, from where its package was found. */
   serviceApps: Record<'payments' | 'storage' | 'email', 'web' | 'backend' | 'both'>;
+  /** The path probed after a website deploy ("/" for a static site). */
+  webHealthCheckPath: string;
+  /** Website <-> backend address settings, when the project has both. */
+  wiring: EnvWiring;
 }
 
 function allDependencies(packageJson: PackageJson | null): Record<string, string> {
@@ -351,13 +356,17 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     email: has('resend') ? 'resend' : 'none',
   };
 
+  const webDir = webRoot ? join(projectRoot, webRoot) : projectRoot;
+  const wiring: EnvWiring =
+    !options.nested && hosting === 'vercel' && backend ? await detectWiring(webDir, backend) : { public: {}, backend: {} };
+
   return {
     projectRoot,
     packageJson,
     suggestedName,
     signals,
     framework,
-    packageManager: await detectPackageManager(webRoot ? join(projectRoot, webRoot) : projectRoot),
+    packageManager: await detectPackageManager(webDir),
     hasGitRepo,
     suggestion,
     backend,
@@ -365,6 +374,8 @@ export async function detectProject(projectRoot: string, options: { nested?: boo
     webRoot,
     databaseApp,
     serviceApps,
+    webHealthCheckPath: options.nested ? '/' : await websiteHealthPath(webDir, framework),
+    wiring,
   };
 }
 
