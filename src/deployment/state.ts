@@ -87,6 +87,12 @@ export interface MigrationState {
   /** Hash of the last successfully applied migration folder. */
   lastAppliedHash?: string;
   lastAppliedAt?: string;
+  /**
+   * Fingerprints (`path:sha`) of every migration file that has been applied.
+   * Only files missing from this list are checked for destructive changes,
+   * so a confirmed migration is never asked about again.
+   */
+  appliedFiles?: string[];
 }
 
 /**

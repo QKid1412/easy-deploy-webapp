@@ -205,7 +205,7 @@ and the first available one wins:
 
 | Platform | Backend | Mechanism |
 | --- | --- | --- |
-| macOS | Keychain | `security add-generic-password` |
+| macOS | Keychain | `security -i` (value hex-encoded on stdin) |
 | Windows | DPAPI | PowerShell `ConvertFrom-SecureString`, per-user key |
 | Linux | Secret Service | `secret-tool` (libsecret) |
 | any | Encrypted file | AES-256-GCM, scrypt key derivation |

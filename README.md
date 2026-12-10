@@ -295,7 +295,7 @@ or answer *No* to "Turn on visitor stats?", to leave it off.
 | `vibe-deploy status` | Local state, remote state, production health |
 | `vibe-deploy doctor` | Diagnose the toolchain and every credential |
 | `vibe-deploy services` | What is supported, configured, and in use |
-| `vibe-deploy env [list\|pull\|example\|push]` | Inspect or materialise environment variables (values masked) |
+| `vibe-deploy env [list\|pull\|example\|push] [--app web\|backend]` | Inspect or materialise one app's environment variables (values masked) |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Project keys no provider supplies, kept in the OS keychain |
 | `vibe-deploy privacy` | Scan files and git history for anything private (also runs before every push) |
 | `vibe-deploy credentials show` | Which providers are configured, and where secrets live |

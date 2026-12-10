@@ -5,7 +5,11 @@
  *   env              list the manifest with every value masked
  *   env pull         write a real .env.local for local development
  *   env example      write a committable .env.example
- *   env push         push the manifest to Vercel without deploying
+ *   env push         push the manifest to the app's host without deploying
+ *
+ * `--app web|backend` picks which deployed app's settings to use (default: the
+ * website, or the backend when there is none). The manifest is built by the
+ * same code as a deploy, so secrets, per-app routing and placeholders match.
  *
  * `env pull` is the only command in the toolkit that writes real secrets into
  * the project directory, and it refuses to do so unless the target file is
@@ -16,32 +20,46 @@ import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { requireConfig } from '../../config/load.js';
 import { ensureGitignore } from '../../config/generate.js';
+import type { VibeConfig } from '../../config/schema.js';
+import { buildManifest as buildAppManifest, projectSecretSpecs } from '../../deployment/engine.js';
 import { readState, updateState, type ProjectState } from '../../deployment/state.js';
-import { EnvManifest, type EnvTarget } from '../../environment/manifest.js';
-import { enabledProviders } from '../../providers/registry.js';
-import { vercelProvider } from '../../providers/vercel/index.js';
+import type { EnvManifest, EnvTarget, EnvVarSpec } from '../../environment/manifest.js';
+import { backendHost, enabledProviders, webHost } from '../../providers/registry.js';
 import type { DeploymentContext } from '../../providers/types.js';
 import { pathExists, readText, writeSecureText } from '../../utils/fs.js';
 import { errorMessage } from '../../utils/errors.js';
 
 export type EnvAction = 'list' | 'pull' | 'example' | 'push';
 
+export type EnvApp = 'web' | 'backend';
+
 export interface EnvOptions {
   cwd: string;
   action: EnvAction;
   target?: EnvTarget;
+  /** Which deployed app; defaults to the website, or the backend without one. */
+  app?: EnvApp;
   json?: boolean;
   yes?: boolean;
+}
+
+function defaultApp(config: VibeConfig): EnvApp {
+  return config.deployment.provider === 'none' ? 'backend' : 'web';
 }
 
 /**
  * Builds the manifest from already-provisioned state.
  * Read-only: no resource is created, so this is safe to run any time.
  */
-async function buildManifest(cwd: string): Promise<{ manifest: EnvManifest; warnings: string[] }> {
+async function buildManifest(
+  cwd: string,
+  requested: EnvApp | undefined,
+  { strictSecrets }: { strictSecrets: boolean },
+): Promise<{ manifest: EnvManifest; warnings: string[]; app: EnvApp }> {
   const { config } = await requireConfig(cwd);
   const state = await readState(cwd);
   const warnings: string[] = [];
+  const app = requested ?? defaultApp(config);
 
   const context: DeploymentContext = {
     projectRoot: cwd,
@@ -52,33 +70,38 @@ async function buildManifest(cwd: string): Promise<{ manifest: EnvManifest; warn
     assumeYes: true,
     force: false,
     deploymentUrl: state.vercel?.productionUrl,
+    backendUrl: state.render?.url,
     environment: new Map(),
     async saveState(mutate: (state: ProjectState) => void) {
       mutate(state);
     },
   };
 
-  const manifest = new EnvManifest();
-
+  const contributed: EnvVarSpec[] = [];
   for (const provider of enabledProviders(config)) {
     try {
-      manifest.addMany(await provider.configureEnvironment(context));
+      contributed.push(...(await provider.configureEnvironment(context)));
     } catch (error) {
       warnings.push(`${provider.title}: ${errorMessage(error)}`);
     }
   }
 
-  for (const [key, value] of Object.entries(config.env?.public ?? {})) {
-    manifest.add({
-      key,
-      value,
-      targets: ['production', 'preview', 'development'],
-      sensitive: false,
-      source: 'vibe.config.ts',
-    });
+  // list/example show names only, so an unset secret is a warning there;
+  // pull/push need the value and stop.
+  let secrets: EnvVarSpec[] = [];
+  try {
+    secrets = await projectSecretSpecs(config);
+  } catch (error) {
+    if (strictSecrets) throw error;
+    warnings.push(errorMessage(error));
   }
 
-  return { manifest, warnings };
+  const plain = app === 'web' ? (config.env?.public ?? {}) : (config.env?.backend ?? {});
+  const manifest = buildAppManifest(app, contributed, secrets, plain, context, {
+    web: state.vercel?.productionUrl,
+    backend: state.render?.url,
+  });
+  return { manifest, warnings, app };
 }
 
 export async function envCommand(options: EnvOptions): Promise<number> {
@@ -97,10 +120,11 @@ export async function envCommand(options: EnvOptions): Promise<number> {
 // ---------------------------------------------------------------------------
 
 async function listEnv(options: EnvOptions): Promise<number> {
-  const { manifest, warnings } = await buildManifest(options.cwd);
+  const { manifest, warnings, app } = await buildManifest(options.cwd, options.app, { strictSecrets: false });
 
   if (options.json) {
     logger.json({
+      app,
       variables: manifest.entries().map((spec) => ({
         key: spec.key,
         source: spec.source,
@@ -113,7 +137,7 @@ async function listEnv(options: EnvOptions): Promise<number> {
     return 0;
   }
 
-  logger.heading('Environment Variables');
+  logger.heading(`Environment Variables (${app === 'web' ? 'website' : 'backend'})`);
 
   if (manifest.size() === 0) {
     logger.skipped('No variables yet - run `vibe-deploy deploy` to provision your services.');
@@ -151,7 +175,7 @@ async function listEnv(options: EnvOptions): Promise<number> {
 }
 
 async function writeExample(options: EnvOptions): Promise<number> {
-  const { manifest } = await buildManifest(options.cwd);
+  const { manifest } = await buildManifest(options.cwd, options.app, { strictSecrets: false });
   const target = join(options.cwd, '.env.example');
 
   await writeSecureText(target, manifest.toDotEnvExample());
@@ -162,7 +186,7 @@ async function writeExample(options: EnvOptions): Promise<number> {
 
 async function pullEnv(options: EnvOptions): Promise<number> {
   const target = options.target ?? 'development';
-  const { manifest, warnings } = await buildManifest(options.cwd);
+  const { manifest, warnings } = await buildManifest(options.cwd, options.app, { strictSecrets: true });
 
   if (manifest.size() === 0) {
     logger.warn('Nothing to pull - no services have been provisioned yet.');
@@ -175,7 +199,8 @@ async function pullEnv(options: EnvOptions): Promise<number> {
   // Never write secrets into a file git could commit.
   await ensureGitignore(options.cwd);
   const gitignore = (await readText(join(options.cwd, '.gitignore'))) ?? '';
-  if (!/^\s*\.env(\.local|\.\*\.local|\*)?\s*$/m.test(gitignore)) {
+  // Only patterns git actually applies to .env.local (a bare ".env" does not).
+  if (!/^\s*(\.env\.local|\.env\*|\.env\.\*|\*\.local)\s*$/m.test(gitignore)) {
     logger.failure('.gitignore does not cover .env.local - refusing to write secrets.');
     logger.print('  Add ".env.local" to .gitignore and try again.');
     return 1;
@@ -211,14 +236,21 @@ async function pullEnv(options: EnvOptions): Promise<number> {
 async function pushEnv(options: EnvOptions): Promise<number> {
   const { config } = await requireConfig(options.cwd);
   const state = await readState(options.cwd);
+  const app = options.app ?? defaultApp(config);
+  const host = app === 'web' ? webHost(config) : backendHost(config);
 
-  if (!state.vercel?.projectId) {
-    logger.failure('No Vercel project is linked yet.');
+  if (!host) {
+    logger.failure(`This project has no ${app === 'web' ? 'website' : 'backend'} to push settings to.`);
+    return 1;
+  }
+  // Pushing must never create anything: creating a Render service starts a deploy.
+  if (app === 'web' ? !state.vercel?.projectId : !state.render?.serviceId) {
+    logger.failure(`No ${app === 'web' ? 'Vercel project' : 'Render service'} is linked yet.`);
     logger.print(`  ${colors.dim('Run: vibe-deploy deploy')}`);
     return 1;
   }
 
-  const { manifest, warnings } = await buildManifest(options.cwd);
+  const { manifest, warnings } = await buildManifest(options.cwd, app, { strictSecrets: true });
   const issues = manifest.validate(config.env?.required ?? []);
   const errors = issues.filter((issue) => issue.level === 'error');
 
@@ -237,7 +269,8 @@ async function pushEnv(options: EnvOptions): Promise<number> {
     dryRun: false,
     assumeYes: options.yes ?? false,
     force: false,
-    deploymentUrl: state.vercel.productionUrl,
+    deploymentUrl: state.vercel?.productionUrl,
+    backendUrl: state.render?.url,
     environment: new Map(),
     async saveState(mutate: (state: ProjectState) => void) {
       mutate(state);
@@ -245,7 +278,7 @@ async function pushEnv(options: EnvOptions): Promise<number> {
     },
   };
 
-  const result = await vercelProvider.pushEnvironment(context, manifest.entries());
+  const result = await host.pushEnvironment(context, manifest.entries());
   logger.success(`Pushed ${manifest.size()} variable(s) (${result.pushed} new)`);
   logger.info('Changes take effect on the next deployment.');
   for (const warning of warnings) logger.warn(warning);

@@ -97,6 +97,15 @@ deployment: {
 }
 ```
 
+**Custom domains.** Each deploy adds the domains in `deployment.domains`
+that the project does not have yet (it never removes one) and warns about any
+that are not verified - they serve once their DNS points at Vercel. A
+verified custom domain becomes the production URL.
+
+**Local builds with the Vercel CLI** receive the token in `VERCEL_TOKEN` (never
+`--token`), and `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` together: the org is the
+project's owner - the team, or your user id for a personal account.
+
 ---
 
 ## Render (backend services)

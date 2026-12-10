@@ -258,7 +258,9 @@ export const vibeConfigSchema = z.object({
                   'invoice.payment_failed',
                 ]),
             })
-            .default({ enabled: true, path: '/api/stripe/webhook', events: [] }),
+            // Parsed through the object above, so its defaults (including the
+            // six events) apply when the block is left out.
+            .default({}),
         })
         .default({ environment: 'test', createProducts: false, products: [] }),
     })
@@ -380,6 +382,11 @@ export function parseConfig(value: unknown): ConfigParseResult {
 }
 
 /** Cross-field rules that the shape-level schema cannot express. */
+/** Drizzle migrations run on deploy: Drizzle is the ORM and migrations are not switched off. */
+export function runsMigrations(config: VibeConfig): boolean {
+  return config.services.orm === 'drizzle' && config.migrations?.enabled !== false;
+}
+
 export function validateConsistency(config: VibeConfig): ConfigValidationIssue[] {
   const issues: ConfigValidationIssue[] = [];
 

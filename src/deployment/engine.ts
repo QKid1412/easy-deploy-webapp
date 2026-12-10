@@ -32,7 +32,7 @@ import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
 import { runMigrations } from '../migrations/drizzle.js';
-import { validateConsistency, type VibeConfig } from '../config/schema.js';
+import { runsMigrations, validateConsistency, type VibeConfig } from '../config/schema.js';
 import { buildPlan, renderPlan } from './plan.js';
 import { readState, updateState, type ProjectState } from './state.js';
 import { verifyDeployment } from './verify.js';
@@ -87,7 +87,7 @@ export function deploymentSteps(
   const steps: DeployStepId[] = ['check'];
   for (const provider of enabledProviders(config)) steps.push(provider.id);
   steps.push('environment');
-  if (config.services.orm === 'drizzle') steps.push('migrations');
+  if (runsMigrations(config)) steps.push('migrations');
   if (!options.provisionOnly) steps.push('deploy', 'verify');
   return steps;
 }
@@ -398,7 +398,7 @@ async function runStages(
   // --- Migrations ---------------------------------------------------------
   let migrationStatus: string | undefined;
 
-  if (config.services.orm === 'drizzle') {
+  if (runsMigrations(config)) {
     logger.section('Drizzle');
     tracker.start('migrations');
     const names = config.database?.neon.variables ?? { pooled: 'DATABASE_URL', direct: 'DATABASE_URL_UNPOOLED' };
@@ -415,6 +415,7 @@ async function runStages(
         dryRun: false,
         assumeYes: options.assumeYes,
         force: options.force,
+        previous: context.state.migrations,
       });
 
       migrationStatus = result.status;
@@ -422,7 +423,11 @@ async function runStages(
       if (result.status === 'applied') {
         logger.success('Migration completed');
         await context.saveState((state) => {
-          state.migrations = { lastAppliedHash: result.hash, lastAppliedAt: new Date().toISOString() };
+          state.migrations = {
+            lastAppliedHash: result.hash,
+            lastAppliedAt: new Date().toISOString(),
+            appliedFiles: result.appliedFiles,
+          };
         });
       } else if (result.status === 'declined') {
         throw new VibeError('Deployment stopped before the database was modified', {
@@ -545,7 +550,7 @@ async function runStages(
 }
 
 /** Values for the declared project secrets, read from the OS keychain. */
-async function projectSecretSpecs(config: VibeConfig): Promise<EnvVarSpec[]> {
+export async function projectSecretSpecs(config: VibeConfig): Promise<EnvVarSpec[]> {
   if (config.secrets.length === 0) return [];
   const stored = await getProjectSecrets(config.projectName);
   const missing = config.secrets.filter((secret) => !secret.optional && !stored[secret.key]);
@@ -588,7 +593,7 @@ export function fillPlaceholders(value: string, urls: { web?: string; backend?: 
 }
 
 /** The manifest for one deployed app: provider values routed to it, its secrets, and its plain settings. */
-function buildManifest(
+export function buildManifest(
   app: 'web' | 'backend',
   contributed: EnvVarSpec[],
   secrets: EnvVarSpec[],

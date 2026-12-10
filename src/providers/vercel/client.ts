@@ -139,6 +139,15 @@ export class VercelClient {
     return response?.value ?? enabled;
   }
 
+  /** Adds a custom domain to the project. It serves once its DNS points at Vercel. */
+  async addDomain(projectId: string, name: string): Promise<VercelDomain> {
+    return this.http.post<VercelDomain>(
+      `v10/projects/${encodeURIComponent(projectId)}/domains`,
+      { name },
+      { query: this.scope() },
+    );
+  }
+
   async listDomains(projectId: string): Promise<VercelDomain[]> {
     const response = await this.http.get<{ domains: VercelDomain[] }>(
       `v9/projects/${encodeURIComponent(projectId)}/domains`,

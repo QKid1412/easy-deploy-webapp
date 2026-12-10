@@ -220,14 +220,28 @@ export async function withRetry<T>(
       return await operation();
     } catch (error) {
       lastError = error;
-      const message = error instanceof Error ? error.message : String(error);
-      const transient = /\((?:429|500|502|503|504)\)|timed out|ECONNRESET|fetch failed/i.test(message);
-      if (!transient || attempt === attempts) break;
+      if (!isTransient(error) || attempt === attempts) break;
       await sleep(baseDelayMs * 2 ** (attempt - 1));
     }
   }
 
   throw lastError;
+}
+
+/**
+ * Worth retrying: rate limits, server errors, and network failures. HttpClient
+ * puts the status on `status` and the network cause in `reason`, so both are
+ * checked - the message alone is just "<provider> request failed".
+ */
+export function isTransient(error: unknown): boolean {
+  if (error instanceof VibeError && error.status !== undefined) {
+    return error.status === 429 || error.status >= 500;
+  }
+  const text = [
+    error instanceof Error ? error.message : String(error),
+    error instanceof VibeError ? (error.reason ?? '') : '',
+  ].join('\n');
+  return /\((?:429|500|502|503|504)\)|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|could not reach/i.test(text);
 }
 
 export function sleep(ms: number): Promise<void> {

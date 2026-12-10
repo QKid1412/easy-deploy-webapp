@@ -104,8 +104,12 @@ async function prepare(command: Command): Promise<string> {
   return flags.cwd ?? local.cwd ?? process.cwd();
 }
 
+/**
+ * Prompts resolve to their defaults: --yes, or any non-interactive run
+ * (--json, CI, no TTY), exactly as prepare() decided. Call after prepare().
+ */
 function isYes(command: Command): boolean {
-  return (program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes ?? false) || !process.stdin.isTTY;
+  return (program.opts<GlobalFlags>().yes ?? command.opts<GlobalFlags>().yes ?? false) || !ui.isInteractive();
 }
 
 function isJson(command: Command): boolean {
@@ -270,9 +274,15 @@ program
   .description('Inspect or materialise environment variables (advanced)')
   .argument('[action]', 'list | pull | example | push', 'list')
   .option('--target <target>', 'development | preview | production', 'development')
+  .option('--app <app>', 'web | backend (default: the website, or the backend when there is none)')
   .action(async (action: string, options, command: Command) => {
     const cwd = await prepare(command);
 
+    if (options.app !== undefined && options.app !== 'web' && options.app !== 'backend') {
+      logger.failure(`Unknown app "${options.app}". Expected web or backend.`);
+      process.exitCode = 1;
+      return;
+    }
     const allowed: EnvAction[] = ['list', 'pull', 'example', 'push'];
     if (!allowed.includes(action as EnvAction)) {
       logger.failure(`Unknown action "${action}". Expected one of: ${allowed.join(', ')}`);
@@ -284,6 +294,7 @@ program
       cwd,
       action: action as EnvAction,
       target: options.target as EnvTarget,
+      app: options.app,
       json: isJson(command),
       yes: isYes(command),
     });
