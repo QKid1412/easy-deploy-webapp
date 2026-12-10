@@ -17,7 +17,8 @@ import { parseConfig, type VibeConfig } from '../config/schema.js';
 import type { PackageInstaller } from '../analytics/vercel-analytics.js';
 import { runReadiness, type ReadinessOptions, type ReadinessReport } from '../marketing/readiness.js';
 import { applyFix, lineDiff, planFix, type FixPlan } from '../marketing/fixes.js';
-import { ANALYTICS_PROVIDERS, envNames, publicPrefix, type ConfigurableProvider } from '../marketing/analytics.js';
+import { ANALYTICS_PROVIDERS, type ConfigurableProvider } from '../marketing/analytics.js';
+import { marketingEnvSpecs } from '../marketing/integrations.js';
 import type { Area, MarketingCheck } from '../marketing/types.js';
 import { blank, caution, done, say } from './shared.js';
 
@@ -278,8 +279,9 @@ export async function analyticsSetupCommand(options: MarketingCheckOptions): Pro
   blank();
   done('Saved to vibe.config.ts - your next deploy gives these ids to your website.');
   if (isAdvanced()) {
-    const prefix = publicPrefix(config.deployment.framework === 'vite' ? 'vite' : 'next-app');
-    for (const id of chosen.filter((candidate) => analytics[candidate])) say(colors.dim(`  ${envNames(id, prefix).join(', ')}`));
+    // The exact names a deploy will use (framework prefix, or names the code already reads).
+    const specs = await marketingEnvSpecs(options.cwd, parsed.config);
+    if (specs.length > 0) say(colors.dim(`  ${specs.map((spec) => spec.key).join(', ')}`));
   }
   say(colors.dim('Your app still has to load each one - see docs/ANALYTICS_SETUP.md for the snippets.'));
   blank();
