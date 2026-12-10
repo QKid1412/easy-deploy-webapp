@@ -142,6 +142,8 @@ export interface SecretStoreBackend {
   readonly label: string;
   /** Where the secret physically lives, described without revealing it. */
   readonly location: string;
+  /** True when `set` and `delete` always fail (the CI bundle). */
+  readonly readOnly?: boolean;
   isAvailable(): Promise<boolean>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;

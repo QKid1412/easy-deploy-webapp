@@ -178,6 +178,22 @@ export interface RollbackState {
   };
 }
 
+/** What `vibe-deploy ci` set up for this project's repository. */
+export interface CiState {
+  /** 'owner/repo' the workflow and the Actions secret belong to. */
+  repository: string;
+  /** The workflow file, relative to the project root. */
+  workflowPath: string;
+  /** The Actions secret holding the credential bundle, when uploaded. */
+  secretName?: string;
+  /**
+   * sha256 (first 16 hex) of the bundle at upload time. Not reversible and
+   * holds no value; compared after a local deploy to tell when CI's copy is stale.
+   */
+  bundleHash?: string;
+  uploadedAt?: string;
+}
+
 export interface ProjectState {
   version: 1;
   projectName?: string;
@@ -193,6 +209,7 @@ export interface ProjectState {
   resend?: ResendState;
   render?: RenderState;
   migrations?: MigrationState;
+  ci?: CiState;
 }
 
 const EMPTY: ProjectState = { version: 1 };

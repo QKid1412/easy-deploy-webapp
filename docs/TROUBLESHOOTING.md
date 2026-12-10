@@ -161,7 +161,27 @@ pin the existing one: `database.neon.projectId`, `storage.r2.bucket`,
 | Message | Cause → fix |
 | --- | --- |
 | `Cannot prompt for "<question>" in non-interactive mode` | Running with `--yes`/`--json`, no TTY, `CI=true` or `VIBE_DEPLOY_NON_INTERACTIVE=1`, and the value has no default. Set the named variable - see [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#answers-to-setup-prompts). |
-| `Refusing to perform a destructive action in non-interactive mode.` | `--yes` does not authorise data loss. Re-run interactively, or pass `--force`. |
+| `Refusing to perform a destructive action in non-interactive mode.` | `--yes` does not authorise data loss. Re-run interactively, or pass `--force`. In GitHub Actions: run that deploy from your computer. |
+
+## GitHub Actions (`vibe-deploy ci`)
+
+| Message | Cause → fix |
+| --- | --- |
+| `Uploading credentials to GitHub needs your confirmation` | `vibe-deploy ci` could not ask (no terminal, `--json`). Run it in a terminal, or pass `--yes`. |
+| `Could not upload the GitHub Actions secret` | Your GitHub token cannot manage the repository's secrets: classic tokens need `repo`, fine-grained ones *Secrets: Read and write*. `vibe-deploy credentials --add github`, or `gh auth refresh -s repo`. |
+| `.github/workflows/vibe-deploy.yml already exists and is different` | Not overwritten. `vibe-deploy ci --force` replaces it. |
+| `Could not tell where GitHub Actions should install vibe-deploy from` | This vibe-deploy is not a git checkout with a GitHub remote. Pass `--tool-source git+https://github.com/<owner>/<repo>.git#<commit>`. |
+| `vibe-deploy's commit … is not on its remote yet` | Push vibe-deploy's own repository, or the job's *Install vibe-deploy* step fails. |
+| `Some credentials cannot be used from GitHub Actions` | E.g. Vercel connected through `vercel login`, which works on your computer only. Reconnect it with a token: `vibe-deploy credentials --add vercel`. |
+| `refusing to allow an OAuth App to create or update workflow` (git push) | Pushing `.github/workflows/` needs the `workflow` scope: `gh auth refresh -s workflow`, or a token with it. |
+| *Install vibe-deploy* fails with `Repository not found` / `Authentication failed` | The vibe-deploy repository is private: see [SETUP.md](SETUP.md#deploying-from-github-actions) (*Private vibe-deploy repository*). |
+| `VIBE_DEPLOY_CREDENTIALS is not a valid credential bundle` | The secret was edited by hand or cut short. `vibe-deploy ci --refresh`. |
+| `Credentials cannot be changed in CI` | The job tried to save a credential (a deploy step, `credentials --add/--remove`, `secrets set/remove`). Make the change on your computer, then `vibe-deploy ci --refresh`. |
+| `Roll back from your computer, not from CI` | `vibe-deploy rollback` needs your `.vibe-deploy/state.json`. Run it on your computer, or use the Vercel / Render dashboard. |
+| `The Stripe webhook endpoint does not exist yet` / `The Stripe webhook's signing secret in VIBE_DEPLOY_CREDENTIALS does not match the endpoint` | CI never creates or recreates the webhook. `vibe-deploy deploy` on your computer, then `vibe-deploy ci --refresh`, then re-run the job. |
+| `The schema has changes with no committed migration` | `drizzle-kit generate` made a file on the runner. Run it on your computer, commit the files, push. |
+| `Could not read which migrations the database already has` (warning) | Every migration file is then checked as new, so an old destructive one stops the job. Check the database is reachable; run the deploy from your computer meanwhile. |
+| `The credentials GitHub Actions uses … are out of date` (warning) | A value CI has a copy of changed on your computer since the upload. `vibe-deploy ci --refresh`. |
 
 ---
 

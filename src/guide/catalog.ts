@@ -358,6 +358,13 @@ export const CONCEPTS: ConceptGuide[] = [
     aliases: ['test mode', 'live mode', 'stripe live'],
   },
   {
+    id: 'ci',
+    title: 'Can GitHub deploy for me on every push?',
+    answer:
+      'Yes: run `vibe-deploy ci` once. It adds a small workflow file to your project and stores your keys as an encrypted GitHub secret, so every push to your main branch is deployed by GitHub Actions instead of your computer. After you change a key on your computer, run `vibe-deploy ci --refresh`.',
+    aliases: ['github actions', 'continuous deployment', 'auto deploy', 'auto-deploy', 'workflow', 'ci/cd'],
+  },
+  {
     id: 'git',
     title: 'What is Git?',
     answer:

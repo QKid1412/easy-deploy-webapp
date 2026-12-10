@@ -12,7 +12,7 @@
  *  3. The non-secret index stays in sync with the store.
  */
 import { AuthError } from '../utils/errors.js';
-import { registerSecret } from '../utils/mask.js';
+import { registerRecordSecrets } from './secret-fields.js';
 import {
   getBackend,
   readIndex,
@@ -34,29 +34,6 @@ const cache = new Map<ProviderId, unknown>();
 /** Clears the per-process credential cache (tests, and after removing credentials). */
 export function clearCredentialCache(): void {
   cache.clear();
-}
-
-/** Registers every string in a credential record with the secret masker. */
-function registerRecordSecrets(record: unknown): void {
-  if (typeof record === 'string') {
-    registerSecret(record);
-    return;
-  }
-  if (Array.isArray(record)) {
-    for (const item of record) registerRecordSecrets(item);
-    return;
-  }
-  if (record && typeof record === 'object') {
-    for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
-      // Publishable keys, emails, regions, names, ids and display settings are
-      // not secret. Registering them would mask harmless output, and the privacy
-      // gate would block a push that contains one (an account id in wrangler.toml).
-      if (/^(publishableKey|fromEmail|defaultRegion|method|orgName|accountName|accountId|teamId|orgId|ownerId|ownerName|login|username|teamSlug|defaultVisibility|defaultEnvironment|defaultPublicAccess|publicUrlBase|webhookEndpointIds)$/.test(key)) {
-        continue;
-      }
-      registerRecordSecrets(value);
-    }
-  }
 }
 
 /** Reads a provider's credentials, or null when it has not been configured. */

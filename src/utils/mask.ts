@@ -24,8 +24,21 @@ const registry = new Set<string>();
 export function registerSecret(value: string | null | undefined): void {
   if (!value) return;
   const trimmed = value.trim();
-  if (trimmed.length < 8) return;
+  if (trimmed.length < 8 || registry.has(trimmed)) return;
   registry.add(trimmed);
+  maskInGitHubActions(trimmed);
+}
+
+/**
+ * In GitHub Actions, also tells the runner to hide the value, so it is masked
+ * in output this process never sees (a build tool writing straight to the
+ * log). The runner hides the command line itself.
+ */
+function maskInGitHubActions(value: string): void {
+  if (process.env.GITHUB_ACTIONS !== 'true') return;
+  for (const line of value.split(/\r?\n/)) {
+    if (line.trim().length >= 8) process.stdout.write(`::add-mask::${line}\n`);
+  }
 }
 
 /** Clears the in-memory registry (used by tests). */

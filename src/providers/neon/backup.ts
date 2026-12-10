@@ -80,12 +80,18 @@ function arg(value: string): string {
  */
 export async function backupBeforeMigrating(
   context: DeploymentContext,
-  input: { database: BackupDatabase; migrations: string[]; now?: Date },
+  input: {
+    database: BackupDatabase;
+    migrations: string[];
+    /** Fingerprints already applied, when the database itself said (else state's record). */
+    appliedBefore?: string[];
+    now?: Date;
+  },
 ): Promise<NeonBackupState> {
   const keep = migrationBackups(context.config)?.keep ?? 2;
   const neon = context.state.neon;
   const preview = input.database === 'preview';
-  const appliedBefore = (preview ? neon?.previewMigrations : context.state.migrations)?.appliedFiles;
+  const appliedBefore = input.appliedBefore ?? (preview ? neon?.previewMigrations : context.state.migrations)?.appliedFiles;
   const parentBranchId = preview ? neon?.previewBranchId : neon?.branchId;
   const parentBranchName = preview ? neon?.previewBranchName : neon?.branchName;
   const projectId = neon?.projectId;

@@ -32,7 +32,9 @@ import { backendHost, enabledProviders, webHost } from '../providers/registry.js
 import { getProjectSecrets, listProjectSecretKeys } from '../credentials/project-secrets.js';
 import { privacyGate } from '../privacy/gate.js';
 import type { DeploymentContext } from '../providers/types.js';
-import { runMigrations } from '../migrations/drizzle.js';
+import { readAppliedFromDatabase, runMigrations, type AppliedReader } from '../migrations/drizzle.js';
+import { inGitHubActions } from '../ci/runner.js';
+import { warnIfCiBundleStale } from '../ci/bundle.js';
 import { marketingEnvSpecs } from '../marketing/integrations.js';
 import { backupBeforeMigrating } from '../providers/neon/backup.js';
 import {
@@ -77,6 +79,8 @@ export interface DeployOptions {
   migrate?: typeof runMigrations;
   /** Replaces the post-deploy health check (tests). */
   verify?: typeof verifyDeployment;
+  /** Replaces the database read of applied migrations (tests). */
+  readApplied?: AppliedReader;
 }
 
 export interface DeployResult {
@@ -243,6 +247,8 @@ async function runPipeline(options: DeployOptions): Promise<DeployResult> {
   try {
     const result = await runStages(options, config, context, tracker);
     await tracker.succeed();
+    // This deploy may have changed a value GitHub Actions holds a copy of.
+    if (!options.dryRun) await warnIfCiBundleStale(config, context.state);
     return result;
   } catch (error) {
     await tracker.fail(error);
@@ -432,11 +438,12 @@ async function runStages(
     } else {
       if (preview) logger.info(`Migrating the preview database (Neon branch "${neonPreviewBranch(config)}")`);
       const database = preview ? 'preview' : 'production';
+      const ciDeploys = Boolean(context.state.ci?.secretName);
       // A Neon copy of the branch about to change, taken only when files are pending.
       const taken: { backup?: NeonBackupState } = {};
       const beforeApply = migrationBackups(config)
-        ? async (pending: string[]) => {
-            taken.backup = await backupBeforeMigrating(context, { database, migrations: pending });
+        ? async (pending: string[], applied?: string[]) => {
+            taken.backup = await backupBeforeMigrating(context, { database, migrations: pending, appliedBefore: applied });
           }
         : undefined;
       const result = await (options.migrate ?? runMigrations)({
@@ -449,6 +456,12 @@ async function runStages(
         force: options.force,
         previous: preview ? context.state.neon?.previewMigrations : context.state.migrations,
         beforeApply,
+        // A CI run starts with no state: the database says what is applied.
+        // When CI also deploys production, this computer's record misses what
+        // CI applied, so the production database is asked here too.
+        readApplied:
+          options.readApplied ?? (inGitHubActions() || (ciDeploys && !preview) ? readAppliedFromDatabase : undefined),
+        databaseFirst: ciDeploys && !preview,
       });
 
       migrationStatus = result.status;

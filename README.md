@@ -54,7 +54,8 @@ The first run connects your accounts (once per computer). Then choose
 - **Keys stay on your computer**, in the OS secure store (macOS Keychain,
   Windows DPAPI encryption bound to your user, Linux Secret Service), never in
   your project and never printed. Output is masked, including provider error
-  messages.
+  messages. Only `vibe-deploy ci` sends any elsewhere: one project's keys, as
+  an encrypted GitHub Actions secret, after you confirm.
 - **Nothing private is pushed.** Before anything goes to GitHub, your files
   and the whole git history are scanned for `.env` files, keys and the exact
   values you entered; the deploy stops if one is found.
@@ -92,6 +93,7 @@ everything.
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Values your app needs that no provider supplies (e.g. an AI key), kept in the OS secure store |
 | `vibe-deploy privacy` | Check what a push would publish (files and history); pushes nothing |
+| `vibe-deploy ci [--refresh\|--remove\|--no-secret]` | Deploy from GitHub Actions on every push to the production branch - see [docs/SETUP.md](docs/SETUP.md#deploying-from-github-actions) |
 | `vibe-deploy marketing-check [--only seo,analytics,email,payments,launch] [--fix] [--verify]` | Can people find it, can you measure it, can it email and take payments? `--fix` offers safe fixes one by one |
 | `vibe-deploy help [topic]` | Plain-English answers: `help stripe`, `help "api key"` |
 | `vibe-deploy mode [beginner\|advanced]` | Plain English (default), or show ids, variable names and raw logs |

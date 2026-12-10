@@ -19,7 +19,7 @@
 import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { updateGlobalConfig } from '../../config/global.js';
-import { getBackend } from '../../credentials/store.js';
+import { assertWritableStore, getBackend } from '../../credentials/store.js';
 import {
   clearCredentialCache,
   deleteCredentials,
@@ -244,6 +244,9 @@ export async function credentialsCommand(options: CredentialsOptions = {}): Prom
     return 1;
   }
 
+  if (options.add || options.remove || options.removeAll) {
+    await assertWritableStore('the stored connections');
+  }
   if (options.add) {
     const ids = knownProviders(options.add);
     if (!ids) return 1;

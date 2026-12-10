@@ -12,6 +12,7 @@ import { requireConfig } from '../../config/load.js';
 import { logger, colors } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { listProjectSecretKeys, removeProjectSecret, setProjectSecret } from '../../credentials/project-secrets.js';
+import { assertWritableStore } from '../../credentials/store.js';
 
 export type SecretsAction = 'list' | 'set' | 'remove';
 
@@ -64,6 +65,7 @@ export async function secretsCommand(options: SecretsOptions): Promise<number> {
     logger.print(`  Declared: ${declared.map((secret) => secret.key).join(', ') || '(none)'}`);
     return 1;
   }
+  await assertWritableStore('a project secret');
 
   if (options.action === 'remove') {
     const removed = await removeProjectSecret(config.projectName, key);

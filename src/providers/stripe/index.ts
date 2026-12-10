@@ -12,6 +12,7 @@
 import type Stripe from 'stripe';
 import type { StripeProduct, VibeConfig } from '../../config/schema.js';
 import { getCredentials, saveCredentials } from '../../credentials/manager.js';
+import { isReadOnlyStore } from '../../credentials/store.js';
 import type { StripeCredentials } from '../../credentials/types.js';
 import { logger } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
@@ -475,7 +476,7 @@ class StripeProvider implements Provider {
         if (eventsChanged) logger.step('Webhook event list updated');
       }
 
-      if (!credentials.webhookEndpointIds?.[secretStoreKey]) {
+      if (!credentials.webhookEndpointIds?.[secretStoreKey] && !(await isReadOnlyStore())) {
         await saveCredentials('stripe', {
           ...credentials,
           webhookEndpointIds: { ...(credentials.webhookEndpointIds ?? {}), [secretStoreKey]: existing.id },
@@ -490,6 +491,28 @@ class StripeProvider implements Provider {
         };
       });
       return;
+    }
+
+    // CI reads its credentials from a read-only bundle: a new signing secret
+    // could not be saved, so every later run would recreate the endpoint again.
+    if (await isReadOnlyStore()) {
+      throw new VibeError(
+        existing
+          ? "The Stripe webhook's signing secret in VIBE_DEPLOY_CREDENTIALS does not match the endpoint"
+          : 'The Stripe webhook endpoint does not exist yet',
+        {
+          provider: 'stripe',
+          reason: existing
+            ? 'The endpoint was recreated (on a computer or in the Stripe dashboard) after the credentials were uploaded to GitHub. CI never recreates it: the new secret could not be saved.'
+            : `No endpoint matches ${url}. CI never creates one: its signing secret could not be saved, so every run would make another.`,
+          fix: [
+            'Run on your computer: vibe-deploy deploy  (it reuses or creates the endpoint and keeps its secret)',
+            'Then upload the current values: vibe-deploy ci --refresh',
+            'Then re-run this workflow.',
+          ],
+          changesMade: true,
+        },
+      );
     }
 
     if (existing) {

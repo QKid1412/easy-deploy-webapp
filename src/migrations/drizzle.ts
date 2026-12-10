@@ -8,16 +8,19 @@
  * Every .sql file not yet applied is analysed before `migrate` runs: a
  * migration that can destroy data stops and asks, and declining leaves the
  * database untouched. Files applied by an earlier deploy (recorded in
- * .vibe-deploy/state.json) are not asked about again. When files are pending,
- * `beforeApply` (the engine's Neon backup) runs just before `migrate`.
+ * .vibe-deploy/state.json) are not asked about again. A CI run starts with no
+ * such record, so there the database's own Drizzle table says what was
+ * applied. When files are pending, `beforeApply` (the engine's Neon backup)
+ * runs just before `migrate`.
  */
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { inGitHubActions } from '../ci/runner.js';
 import type { VibeConfig } from '../config/schema.js';
 import type { MigrationState } from '../deployment/state.js';
 import { logger } from '../core/logger.js';
 import * as ui from '../core/ui.js';
-import { VibeError } from '../utils/errors.js';
+import { VibeError, errorMessage } from '../utils/errors.js';
 import { run } from '../utils/exec.js';
 import { listDir, pathExists, readJson, readText } from '../utils/fs.js';
 import { analyzeSqlFiles, type MigrationAnalysis } from './safety.js';
@@ -162,6 +165,104 @@ export function pendingMigrations<T extends { path: string; sql: string }>(files
   return files;
 }
 
+/** True when state records what an earlier deploy applied to this database. */
+export function hasMigrationRecord(previous: MigrationState | undefined): boolean {
+  return Boolean(previous?.appliedFiles || previous?.lastAppliedHash);
+}
+
+/**
+ * What Drizzle itself recorded in the database (`drizzle.__drizzle_migrations`):
+ * the sha256 of each applied file and the journal time (`when`) of the newest.
+ */
+export interface AppliedInDatabase {
+  hashes: string[];
+  /** Largest `created_at`, or null when nothing was applied. */
+  lastCreatedAt: number | null;
+}
+
+/** Reads Drizzle's record from the database; null when it cannot be read. */
+export type AppliedReader = (databaseUrl: string) => Promise<AppliedInDatabase | null>;
+
+/**
+ * Reads `drizzle.__drizzle_migrations` (drizzle-kit's default table). A
+ * missing table means nothing was applied. Any other failure returns null:
+ * the caller then treats every file as new, as before.
+ */
+export async function readAppliedFromDatabase(databaseUrl: string): Promise<AppliedInDatabase | null> {
+  const { default: postgres } = await import('postgres');
+  let sql: ReturnType<typeof postgres>;
+  try {
+    // The URL's own sslmode / channel_binding apply (Neon sets both); TLS
+    // is required when it names none.
+    const sslmode = new URL(databaseUrl).searchParams.get('sslmode');
+    sql = postgres(databaseUrl, {
+      ...(sslmode ? {} : { ssl: 'require' as const }),
+      max: 1,
+      connect_timeout: 20,
+      idle_timeout: 1,
+      onnotice: () => undefined,
+    });
+  } catch (error) {
+    logger.debug(`Could not connect to read the applied migrations: ${errorMessage(error)}`);
+    return null;
+  }
+  try {
+    const rows = await sql<Array<{ hash: string; created_at: string | number | null }>>`
+      select hash, created_at from drizzle.__drizzle_migrations`;
+    const times = rows.map((row) => Number(row.created_at)).filter((value) => Number.isFinite(value));
+    return { hashes: rows.map((row) => row.hash), lastCreatedAt: times.length > 0 ? Math.max(...times) : null };
+  } catch (error) {
+    // 42P01 undefined_table, 3F000 invalid_schema_name: never migrated.
+    const code = (error as { code?: string }).code;
+    if (code === '42P01' || code === '3F000') return { hashes: [], lastCreatedAt: null };
+    logger.debug(`Could not read the applied migrations from the database: ${errorMessage(error)}`);
+    return null;
+  } finally {
+    await sql.end({ timeout: 5 }).catch(() => undefined);
+  }
+}
+
+/** sha256 of a file as Drizzle hashes it, for either line ending a checkout may have. */
+function drizzleHashes(sql: string): string[] {
+  const lf = sql.replace(/\r\n/g, '\n');
+  return [...new Set([sql, lf, lf.replace(/\n/g, '\r\n')])].map((text) => createHash('sha256').update(text).digest('hex'));
+}
+
+/**
+ * The files Drizzle has not applied to the database yet, by Drizzle's own
+ * rule: a journal entry is applied when its `when` is not after the newest
+ * `created_at`. Files missing from the journal are never run by Drizzle, so
+ * they are not pending. Without a journal, a file is applied when its hash is
+ * recorded (with either line ending: a Windows and a Linux checkout differ).
+ */
+export function pendingFromDatabase<T extends { path: string; sql: string }>(
+  files: T[],
+  applied: AppliedInDatabase,
+  journal: Array<{ tag: string; when: number }> | null,
+): T[] {
+  if (journal) {
+    const when = new Map(journal.map((entry) => [entry.tag, entry.when]));
+    return files.filter((file) => {
+      const time = when.get(basename(file.path).replace(/\.sql$/, ''));
+      if (time === undefined) return false;
+      return applied.lastCreatedAt === null || time > applied.lastCreatedAt;
+    });
+  }
+  const hashes = new Set(applied.hashes);
+  return files.filter((file) => !drizzleHashes(file.sql).some((hash) => hashes.has(hash)));
+}
+
+/** Drizzle's journal (`<migrations>/meta/_journal.json`), or null. */
+async function readJournal(projectRoot: string, migrationsDir: string): Promise<Array<{ tag: string; when: number }> | null> {
+  const journal = await readJson<{ entries?: Array<{ tag?: unknown; when?: unknown }> }>(
+    join(projectRoot, migrationsDir, 'meta', '_journal.json'),
+  );
+  if (!journal || !Array.isArray(journal.entries)) return null;
+  return journal.entries
+    .filter((entry) => typeof entry.tag === 'string' && typeof entry.when === 'number')
+    .map((entry) => ({ tag: entry.tag as string, when: entry.when as number }));
+}
+
 export interface MigrationRunOptions {
   projectRoot: string;
   config: VibeConfig;
@@ -178,8 +279,21 @@ export interface MigrationRunOptions {
   /**
    * Runs right before `drizzle-kit migrate`, only when files are pending,
    * with their paths (e.g. the Neon backup). Throwing stops the run unmigrated.
+   * `applied` (fingerprints of the files already applied) is passed when the
+   * database said so; otherwise the record in `previous` is the answer.
    */
-  beforeApply?: (pending: string[]) => Promise<void>;
+  beforeApply?: (pending: string[], applied?: string[]) => Promise<void>;
+  /**
+   * Asks the database what Drizzle already applied, used when `previous` has
+   * no record (the engine passes it in CI). Omitted: every file counts as new.
+   */
+  readApplied?: AppliedReader;
+  /**
+   * Ask the database even when `previous` has a record, which then serves only
+   * if the database cannot be read. Set when GitHub Actions also deploys the
+   * project: migrations it applied are not in this computer's record.
+   */
+  databaseFirst?: boolean;
 }
 
 export interface MigrationRunResult {
@@ -244,8 +358,11 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
     POSTGRES_URL: databaseUrl,
   };
 
+  const migrationsDir = settings?.directory ?? setup.migrationsDir ?? 'drizzle';
+
   // --- 1. Generate SQL from the schema ------------------------------------
   if (settings?.generate !== false && !options.dryRun) {
+    const before = new Set((await readMigrationFiles(projectRoot, migrationsDir)).map((file) => file.path));
     const generate = await run(
       runner.command,
       [...runner.prefix, 'drizzle-kit', 'generate', '--config', setup.configPath],
@@ -263,10 +380,27 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
         changesMade: false,
       });
     }
+
+    // A file generated on a CI runner is applied, then thrown away with the
+    // runner: the repository would never have it, and the next generate on a
+    // computer would produce it again and fail on the changed database.
+    if (inGitHubActions()) {
+      const created = (await readMigrationFiles(projectRoot, migrationsDir)).filter((file) => !before.has(file.path));
+      if (created.length > 0) {
+        throw new VibeError('The schema has changes with no committed migration', {
+          provider: 'drizzle',
+          reason: `drizzle-kit generate created ${created.map((file) => file.path).join(', ')} on the CI runner. Nothing was applied.`,
+          fix: [
+            `On your computer: npx drizzle-kit generate --config ${setup.configPath}`,
+            'Commit the new files in the migrations folder and push.',
+          ],
+          changesMade: false,
+        });
+      }
+    }
   }
 
   // --- 2. Analyse what is about to run ------------------------------------
-  const migrationsDir = settings?.directory ?? setup.migrationsDir ?? 'drizzle';
   const files = await readMigrationFiles(projectRoot, migrationsDir);
 
   if (files.length === 0) {
@@ -274,7 +408,7 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // Already-applied files were checked (and confirmed) when they first ran.
-  const pending = pendingMigrations(files, options.previous);
+  const { pending, fromDatabase } = await pendingFiles(files, options, projectRoot, migrationsDir);
   const analysis = analyzeSqlFiles(pending);
   const hash = hashMigrations(files);
 
@@ -317,7 +451,10 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   // --- 4. Apply ------------------------------------------------------------
-  if (pending.length > 0) await options.beforeApply?.(pending.map((file) => file.path));
+  if (pending.length > 0) {
+    const applied = fromDatabase ? files.filter((file) => !pending.includes(file)).map(migrationFingerprint) : undefined;
+    await options.beforeApply?.(pending.map((file) => file.path), applied);
+  }
 
   const migrate = await run(
     runner.command,
@@ -338,6 +475,35 @@ export async function runMigrations(options: MigrationRunOptions): Promise<Migra
   }
 
   return { status: 'applied', analysis, hash, appliedFiles: files.map(migrationFingerprint) };
+}
+
+/**
+ * Files not applied yet: from state's record when there is one, else from the
+ * database itself (a CI run starts with no state), else all of them. With
+ * `databaseFirst` the database is asked first and the record is the fallback.
+ */
+async function pendingFiles<T extends { path: string; sql: string }>(
+  files: T[],
+  options: MigrationRunOptions,
+  projectRoot: string,
+  migrationsDir: string,
+): Promise<{ pending: T[]; fromDatabase: boolean }> {
+  const recorded = hasMigrationRecord(options.previous);
+  const fromRecord = () => ({ pending: pendingMigrations(files, options.previous), fromDatabase: false });
+  if (!options.readApplied || options.dryRun || (recorded && !options.databaseFirst)) return fromRecord();
+
+  const applied = await options.readApplied(options.databaseUrl).catch(() => null);
+  if (!applied) {
+    if (recorded) {
+      logger.warn("Could not read which migrations the database already has; using this computer's record instead.");
+      return fromRecord();
+    }
+    logger.warn('Could not read which migrations the database already has; every migration file is checked as new.');
+    return { pending: files, fromDatabase: false };
+  }
+  const pending = pendingFromDatabase(files, applied, await readJournal(projectRoot, migrationsDir));
+  logger.step(`The database has ${files.length - pending.length} of ${files.length} migration file(s) applied already`);
+  return { pending, fromDatabase: true };
 }
 
 function tail(text: string, lines: number): string {

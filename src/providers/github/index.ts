@@ -11,12 +11,14 @@
  */
 import type { VibeConfig } from '../../config/schema.js';
 import { saveCredentials, getCredentials } from '../../credentials/manager.js';
+import { isReadOnlyStore } from '../../credentials/store.js';
 import type { GitHubCredentials } from '../../credentials/types.js';
 import { logger } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { VibeError } from '../../utils/errors.js';
 import { registerSecret } from '../../utils/mask.js';
 import { repoName as normaliseRepoName } from '../../utils/slug.js';
+import { inGitHubActions } from '../../ci/runner.js';
 import {
   gitAddAll,
   gitCommit,
@@ -212,6 +214,17 @@ class GitHubProvider implements Provider {
       };
     }
 
+    // VIBE_DEPLOY_CREDENTIALS carries GitHub without a token: in Actions the
+    // job deploys the commit that is already on GitHub, so there is nothing to test.
+    if (!credentials.token && (await isReadOnlyStore())) {
+      return {
+        ok: true,
+        account: credentials.login,
+        checks: ['No GitHub token in VIBE_DEPLOY_CREDENTIALS (none is needed: GitHub Actions deploys the commit it checked out)'],
+        warnings: [],
+      };
+    }
+
     try {
       const token = await resolveToken(credentials);
       const identity = await fetchIdentity(token);
@@ -311,6 +324,11 @@ class GitHubProvider implements Provider {
   }
 
   async provision(context: DeploymentContext): Promise<void> {
+    if (inGitHubActions()) {
+      await this.adoptInGitHubActions(context);
+      return;
+    }
+
     const { octokit, credentials } = await githubClient();
     const git = await readGitState(context.projectRoot);
 
@@ -428,6 +446,44 @@ class GitHubProvider implements Provider {
 
     // --- 3. Commit + push ---------------------------------------------------
     await this.commitAndPush(context, defaultBranch);
+  }
+
+  /**
+   * In a GitHub Actions job the code being deployed is the commit that
+   * started the job: it is already on GitHub, so nothing is committed or
+   * pushed and no GitHub token is needed. The repository is recorded for the
+   * providers that build from it (Render, Vercel's Git deployments).
+   */
+  private async adoptInGitHubActions(context: DeploymentContext): Promise<void> {
+    const git = await readGitState(context.projectRoot);
+    const [envOwner, envRepo] = (process.env.GITHUB_REPOSITORY ?? '').split('/');
+    const owner = git.githubRepo?.owner ?? envOwner;
+    const repo = git.githubRepo?.repo ?? envRepo;
+    if (!owner || !repo) {
+      throw new VibeError('Could not tell which GitHub repository this job runs in', {
+        provider: 'github',
+        reason: 'There is no "origin" remote pointing at GitHub and GITHUB_REPOSITORY is not set.',
+        fix: ['Check out the repository with actions/checkout before running vibe-deploy.'],
+        changesMade: false,
+      });
+    }
+
+    const defaultBranch = context.config.github?.defaultBranch ?? 'main';
+    const branch = git.branch ?? process.env.GITHUB_REF_NAME;
+    if (context.target === 'production' && branch && branch !== defaultBranch) {
+      throw new VibeError('Not on the production branch', {
+        provider: 'github',
+        reason: `This job checked out "${branch}"; production deploys build "${defaultBranch}".`,
+        fix: [`Run the workflow on "${defaultBranch}", or set github.defaultBranch in vibe.config.ts.`],
+        changesMade: false,
+      });
+    }
+
+    const sha = process.env.GITHUB_SHA?.slice(0, 7);
+    logger.success(`Repository: ${owner}/${repo}${sha ? ` at ${sha}` : ''} (already on GitHub, nothing to push)`);
+    await context.saveState((state) => {
+      state.github = { ...state.github, owner, repo, fullName: `${owner}/${repo}`, defaultBranch };
+    });
   }
 
   private async commitAndPush(context: DeploymentContext, defaultBranch: string): Promise<void> {

@@ -22,7 +22,8 @@ src/
   cli/              entry point (index.ts), commander wiring (program.ts)
     commands/       setup, init, deploy, rollback, status, doctor, env,
                     secrets, privacy, credentials (add/remove; setup and
-                    logout call it)
+                    logout call it), ci
+  ci/               GitHub Actions: workflow, credential bundle, secret upload
   core/             logger, interactive UI kit, paths, mode, browser opener
   config/           vibe.config.ts schema, loader, generator, global prefs
   credentials/      secret store: backends + typed manager, project secrets,
@@ -189,8 +190,9 @@ project without one gets `vibe.config.ts`.
 | Windows | DPAPI | PowerShell `ConvertFrom-SecureString`, per-user key |
 | Linux | Secret Service | `secret-tool` (libsecret) |
 | any | Encrypted file | AES-256-GCM, scrypt key derivation |
+| CI | Environment | `VIBE_DEPLOY_CREDENTIALS` (a bundle `vibe-deploy ci` uploads), read-only; chosen whenever it is set |
 
-All four use tools the platform already has: no native addon, no compile
+All of them use tools the platform already has: no native addon, no compile
 step, no breakage when Node changes its ABI.
 
 One JSON record per provider. A non-secret index at

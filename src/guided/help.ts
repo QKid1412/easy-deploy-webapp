@@ -18,6 +18,7 @@ const COMMANDS: Array<[string, string]> = [
   ['vibe-deploy rollback', 'My site broke after a deploy: go back to the previous version'],
   ['vibe-deploy credentials', 'See, test, add, reconnect or remove connections'],
   ['vibe-deploy marketing-check', 'Can people find it, and can it email and take payments?'],
+  ['vibe-deploy ci', 'Let GitHub deploy on every push'],
   ['vibe-deploy mode', 'Switch between Beginner and Advanced Mode'],
   ['vibe-deploy help <topic>', 'Explain something, e.g. help stripe'],
 ];

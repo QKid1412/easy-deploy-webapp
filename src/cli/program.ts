@@ -36,6 +36,7 @@ import { envCommand, type EnvAction } from './commands/env.js';
 import { credentialsCommand, removeConnections, splitList } from './commands/credentials.js';
 import { secretsCommand, type SecretsAction } from './commands/secrets.js';
 import { privacyCommand } from './commands/privacy.js';
+import { ciCommand } from './commands/ci.js';
 import { runHome } from '../guided/home.js';
 import { runAccountSetup } from '../guided/accounts.js';
 import { runCredentialsMenu } from '../guided/credentials-menu.js';
@@ -399,6 +400,33 @@ export function createProgram(): Command {
     .action(async (_options, command: Command) => {
       const cwd = await prepare(command);
       process.exitCode = await privacyCommand({ cwd, json: isJson(command) });
+    });
+
+  // ---------------------------------------------------------------------------
+  // ci
+  // ---------------------------------------------------------------------------
+
+  program
+    .command('ci')
+    .description('Deploy from GitHub Actions on every push to the production branch')
+    .option('--no-secret', 'Write the workflow only; do not upload the credentials')
+    .option('--refresh', 'Upload the credentials again (after they changed on this computer)')
+    .option('--remove', 'Delete the credentials secret and the workflow file')
+    .option('--tool-source <spec>', 'Where the workflow installs vibe-deploy from (npm spec, pinned: ...#<commit>)')
+    .option('-f, --force', 'Replace a different existing workflow file')
+    .action(async (options, command: Command) => {
+      const cwd = await prepare(command);
+      process.exitCode = await ciCommand({
+        cwd,
+        // Uploading credentials needs an explicit yes: a run that merely cannot ask is refused.
+        yes: explicitYes(command),
+        force: Boolean(options.force),
+        secret: options.secret !== false,
+        refresh: Boolean(options.refresh),
+        remove: Boolean(options.remove),
+        toolSource: options.toolSource,
+        json: isJson(command),
+      });
     });
 
   // ---------------------------------------------------------------------------

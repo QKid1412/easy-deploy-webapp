@@ -38,6 +38,8 @@ import {
   type RollbackVersionState,
 } from './state.js';
 import { verifyDeployment } from './verify.js';
+import { inGitHubActions } from '../ci/runner.js';
+import { isReadOnlyStore } from '../credentials/store.js';
 
 export interface RollbackOptions {
   projectRoot: string;
@@ -100,6 +102,7 @@ const SUCCEEDED: Array<RenderDeploy['status']> = ['live', 'deactivated'];
 export const DATABASE_RESTORE_PHRASE = 'RESTORE PRODUCTION DATABASE';
 
 export async function rollback(options: RollbackOptions): Promise<RollbackResult> {
+  await refuseInCi();
   const { config } = await requireConfig(options.projectRoot);
   const state = await readState(options.projectRoot);
   const now = options.now ?? new Date();
@@ -126,6 +129,25 @@ export async function rollback(options: RollbackOptions): Promise<RollbackResult
   const result = await executeRollback(config, state, plan, options, now);
   if (options.json) logger.json(jsonResult(result));
   return result;
+}
+
+/**
+ * A CI run has no .vibe-deploy/state.json of its own (the database backups,
+ * the deployed project ids), and could not record the rollback for the next
+ * deploy either. Rollbacks are run on the computer that deploys.
+ */
+async function refuseInCi(): Promise<void> {
+  if (!inGitHubActions() && !(await isReadOnlyStore())) return;
+  throw new VibeError('Roll back from your computer, not from CI', {
+    reason:
+      'A rollback needs what .vibe-deploy/state.json on your computer records (the deployed versions and the database backups), ' +
+      'and the next deploy needs the rollback recorded there. A CI run has neither.',
+    fix: [
+      'On your computer, in the project folder: vibe-deploy rollback',
+      'Or roll back in the Vercel dashboard (Deployments -> ... -> Instant Rollback) or the Render dashboard (your service -> Events -> Rollback).',
+    ],
+    changesMade: false,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +193,16 @@ export async function buildRollbackPlan(
     plan.database = await planDatabase(client, config, state, now);
   } else {
     plan.warnings.push(...schemaWarnings(config, state, plan));
+  }
+  if (state.ci?.secretName && config.services.database !== 'none') {
+    // CI runs keep no state: their backups and migrations are not in this file.
+    plan.warnings.push(
+      options.database
+        ? 'This project also deploys from GitHub Actions, and backups taken by those runs are not recorded on this computer: ' +
+            'the backup above is the newest one a deploy from this computer took. Check its time before you confirm.'
+        : 'This project also deploys from GitHub Actions: migrations those runs applied are not recorded on this computer, ' +
+            'so the database may be newer than shown here.',
+    );
   }
   return plan;
 }

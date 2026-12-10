@@ -156,3 +156,98 @@ vibe-deploy deploy --yes
 On a machine with no OS keychain, set `VIBE_DEPLOY_PASSPHRASE` first - see
 [SECURITY.md](SECURITY.md#the-encrypted-file-fallback). A destructive
 migration still refuses to run non-interactively unless you pass `--force`.
+
+For GitHub Actions, use `vibe-deploy ci` instead (next section).
+
+---
+
+## Deploying from GitHub Actions
+
+Run once in the project, on the computer you deploy from:
+
+```bash
+vibe-deploy ci
+```
+
+It writes `.github/workflows/vibe-deploy.yml`, lists the credentials that go
+into the repository secret `VIBE_DEPLOY_CREDENTIALS` (names only), asks, and
+uploads them encrypted. Commit and push the workflow file: from then on every
+push to the production branch (`github.defaultBranch`, default `main`) deploys
+from GitHub, so deploys come from one place. Pushing a workflow file needs the
+`workflow` permission (`gh auth refresh -s workflow`, or a token with the
+`workflow` scope).
+
+| Command | What it does |
+| --- | --- |
+| `vibe-deploy ci --no-secret` | Write the workflow only |
+| `vibe-deploy ci --refresh` | Upload the credentials again, after they changed on this computer |
+| `vibe-deploy ci --remove` | Delete the secret and the generated workflow file (asks first) |
+| `vibe-deploy ci --tool-source <spec>` | Install vibe-deploy from another npm spec, e.g. `git+https://github.com/<owner>/<repo>.git#<commit>` |
+| `vibe-deploy ci --force` | Replace a workflow file that differs from the generated one |
+
+Uploading always needs an explicit yes: the prompt, or `--yes` when nothing
+can ask. Your GitHub token needs the `repo` scope (classic) or *Secrets: Read
+and write* on the repository (fine-grained). What is uploaded and who can use
+it: [SECURITY.md](SECURITY.md#github-actions).
+
+**The workflow.** On a push to the production branch, or a manual run
+(*Actions → vibe-deploy → Run workflow*) of that branch: Ubuntu, Node 22, the
+app's dependencies when Drizzle migrations run (drizzle-kit needs them), then
+vibe-deploy itself at the commit this computer runs
+(`npm install --global git+https://github.com/<owner>/<repo>.git#<sha>`; its
+`prepare` script builds it), then `vibe-deploy deploy --production`. Deploys
+never overlap (a `concurrency` group), and the job has read-only access to the
+repository.
+
+**What differs from a deploy on your computer.**
+
+- Credentials are read-only. Anything that would change one stops the job:
+  make the change on your computer, then `vibe-deploy ci --refresh`.
+- Nothing is committed or pushed: the commit is already on GitHub. The
+  uploaded GitHub credentials hold no token.
+- The Stripe webhook is reused with the secret that was uploaded. CI never
+  creates or recreates it (it could not keep the new secret): deploy once from
+  your computer before the first CI run.
+- There is no `.vibe-deploy/state.json`, so which migrations are applied is
+  read from the database (`drizzle.__drizzle_migrations`, Drizzle's own
+  record). Only new files are checked and backed up. If drizzle.config sets
+  another migrations table or schema, every file counts as new. A destructive
+  migration stops the job: run that deploy from your computer. A schema change
+  without a committed migration file stops it too: run `drizzle-kit generate`
+  locally and commit the result.
+- Neon backup branches made in CI are not recorded anywhere, so
+  `migrations.keepBackups` cannot delete them: remove old `vibe-backup-…`
+  branches in the Neon console now and then.
+- When a deploy on your computer changes a value CI holds a copy of (a new
+  webhook secret, a reconnected account, a project secret), it warns:
+  run `vibe-deploy ci --refresh`.
+- `vibe-deploy rollback` runs on your computer only: a CI run has none of the
+  versions and backups `.vibe-deploy/state.json` records. After a rollback,
+  the next push deploys and moves production forward again (on Vercel it also
+  promotes the new deployment, as Vercel requires after a rollback), though
+  `status` on your computer shows the rollback until you deploy from there.
+  Backups taken in CI are not offered by `rollback --database`; the plan says
+  so.
+- `doctor` and `status` work in the job: GitHub shows as connected without a
+  token, and services the bundle lacks point to `vibe-deploy ci --refresh`.
+
+Once CI deploys the project, a production deploy from your computer also asks
+the database which migrations are applied (CI's are not in your
+`.vibe-deploy/state.json`), and falls back to that record when the database
+cannot be read.
+
+**Pull requests** are not deployed by this workflow. Vercel's GitHub
+integration already builds a preview of each one, Render has a single
+environment, and secrets are not given to workflows run from forks.
+
+**Private vibe-deploy repository.** If the repository vibe-deploy is
+installed from is private, the job cannot fetch it with its own token. Store a
+token that can read it (fine-grained: *Contents: Read* on that repository) as
+the repository secret `VIBE_DEPLOY_TOOL_TOKEN`, and add this step before
+*Install vibe-deploy* (a later `vibe-deploy ci` then needs `--force`, and the
+step re-added):
+
+```yaml
+      - name: Allow access to the vibe-deploy repository
+        run: git config --global url."https://x-access-token:${{ secrets.VIBE_DEPLOY_TOOL_TOKEN }}@github.com/".insteadOf "https://github.com/"
+```

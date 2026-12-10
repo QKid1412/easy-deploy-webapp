@@ -94,6 +94,7 @@ see [SECURITY.md](SECURITY.md#configuration-files-cannot-hold-secrets).
 | `VIBE_DEPLOY_MODE` | `advanced` or `beginner` for this run (a `--advanced` / `--beginner` flag wins) |
 | `VIBE_DEPLOY_HOME` | Global directory (default `~/.vibe-deploy`): settings, credential index, encrypted-file store |
 | `VIBE_DEPLOY_CREDENTIAL_BACKEND` | `encrypted-file` forces the encrypted-file store; `memory` keeps nothing (tests) |
+| `VIBE_DEPLOY_CREDENTIALS` | Set: credentials are read, read-only, from this JSON bundle instead of the OS store. The workflow `vibe-deploy ci` writes sets it from the Actions secret of the same name - see [SETUP.md](SETUP.md#deploying-from-github-actions) |
 | `VIBE_DEPLOY_PASSPHRASE` | Passphrase for the encrypted-file store - see [SECURITY.md](SECURITY.md#the-encrypted-file-fallback) |
 | `VIBE_DEPLOY_NON_INTERACTIVE` | `1`: never prompt |
 | `VIBE_DEPLOY_NO_BROWSER` | `1`: never open a browser |

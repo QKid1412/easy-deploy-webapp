@@ -23,7 +23,9 @@ import { vercelProvider } from '../src/providers/vercel/index.js';
 import { RenderClient, type RenderDeploy } from '../src/providers/render/client.js';
 import { NeonClient } from '../src/providers/neon/client.js';
 import { restoreHint } from '../src/providers/neon/backup.js';
-import { saveCredentials } from '../src/credentials/manager.js';
+import { clearCredentialCache, saveCredentials } from '../src/credentials/manager.js';
+import { setBackend } from '../src/credentials/store.js';
+import { EnvironmentBackend } from '../src/credentials/backends/environment.js';
 import { classifyError, explainError } from '../src/guide/friendly-errors.js';
 import { logger } from '../src/core/logger.js';
 import * as ui from '../src/core/ui.js';
@@ -573,5 +575,52 @@ describe('the next production deploy after a Vercel rollback', () => {
     context.dryRun = true;
     const titles = (await vercelProvider.plan(context)).map((action) => action.title);
     expect(titles).toContain('Promote the new deployment to production');
+  });
+});
+
+describe('rollback and GitHub Actions (vibe-deploy ci)', () => {
+  const CI_STATE: ProjectState = {
+    ...BASE_STATE,
+    ci: { repository: 'acme/roll-app', workflowPath: '.github/workflows/vibe-deploy.yml', secretName: 'VIBE_DEPLOY_CREDENTIALS' },
+  };
+
+  it('refuses inside a GitHub Actions job, before any API call', async () => {
+    const { rollbackSpy } = standardVercel();
+    const listed = vi.mocked(VercelClient.prototype.listProductionDeployments);
+    const dir = await project(WEB_ONLY, CI_STATE);
+    process.env.GITHUB_ACTIONS = 'true';
+    try {
+      const failure = (await rollback({ projectRoot: dir, yes: true, verify: VERIFY }).catch((error: unknown) => error)) as VibeError;
+      expect(failure.message).toBe('Roll back from your computer, not from CI');
+      expect(failure.fix.join('\n')).toContain('Instant Rollback');
+    } finally {
+      delete process.env.GITHUB_ACTIONS;
+    }
+    expect(listed).not.toHaveBeenCalled();
+    expect(rollbackSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses with the read-only CI credentials too', async () => {
+    standardVercel();
+    const dir = await project(WEB_ONLY, CI_STATE);
+    const bundle = { version: 1, project: 'roll-app', providers: { vercel: { method: 'token', token: 'vercel_token_123456789', teamId: null } }, secrets: {} };
+    setBackend(new EnvironmentBackend(JSON.stringify(bundle)));
+    clearCredentialCache();
+    await expect(rollback({ projectRoot: dir, dryRun: true })).rejects.toThrow('Roll back from your computer, not from CI');
+  });
+
+  it("says that CI's backups and migrations are not recorded on this computer", async () => {
+    standardVercel();
+    vi.spyOn(NeonClient.prototype, 'getBranch').mockImplementation(async (_projectId, id) => ({ id, name: id === 'br-main' ? 'main' : id }));
+    const dir = await project(WEB_ONLY, CI_STATE);
+
+    const codeOnly = await rollback({ projectRoot: dir, dryRun: true, now: NOW });
+    expect(codeOnly.plan.warnings.join('\n')).toContain('migrations those runs applied are not recorded on this computer');
+    const withDatabase = await rollback({ projectRoot: dir, dryRun: true, database: true, now: NOW });
+    expect(withDatabase.plan.warnings.join('\n')).toContain('backups taken by those runs are not recorded on this computer');
+
+    // Without CI: neither.
+    const local = await rollback({ projectRoot: await project(WEB_ONLY, BASE_STATE), dryRun: true, database: true, now: NOW });
+    expect(local.plan.warnings.join('\n')).not.toContain('GitHub Actions');
   });
 });

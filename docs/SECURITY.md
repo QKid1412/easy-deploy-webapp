@@ -30,7 +30,8 @@ kept in the Stripe entry, each with the id of its endpoint.
 with no secret values, so status checks do not unlock the keychain.
 
 Secrets are **never** written to the project directory, `vibe.config.ts`,
-`.vibe-deploy/state.json`, generated files, or anything git could commit.
+`.vibe-deploy/state.json`, generated files (the workflow `vibe-deploy ci`
+writes names its secret only), or anything git could commit.
 The one exception is `vibe-deploy env pull`, which writes real values to
 `.env.local` for local development and refuses unless git ignores that file,
 git does not already track it, and it is not a symbolic link.
@@ -39,6 +40,46 @@ Files that hold secrets (`.env.local`, the encrypted-file store, its machine
 key, the DPAPI blobs) are created owner-only (mode 0600) and written to a
 temporary file that is then renamed into place, so a write is atomic and never
 follows a symbolic link.
+
+---
+
+## GitHub Actions
+
+Only if you run `vibe-deploy ci` ([SETUP.md](SETUP.md#deploying-from-github-actions)).
+It uploads one repository secret, `VIBE_DEPLOY_CREDENTIALS`: a JSON bundle
+with exactly what this project's deploy needs, listed (names only) before you
+confirm:
+
+- the credentials of the providers the project enables - not the others;
+- GitHub without its token (the job pushes nothing and calls no GitHub API);
+- Stripe: only the project's mode (test or live), and only this project's
+  webhook signing secret and endpoint id;
+- the project secrets `vibe.config.ts` declares - not other projects'.
+
+The bundle is encrypted on your computer to the repository's public key (a
+libsodium sealed box, as GitHub requires) and sent to `api.github.com`; it is
+never printed or written to disk. `.vibe-deploy/state.json` records a 16-hex
+sha256 of it, to warn when your local values change - not the values.
+
+**Who can read it.** Nobody can read a secret's value back from GitHub, not
+even repository admins. But every workflow in the repository can use it, so
+anyone who can push a workflow change to a branch that runs it can extract
+it: give write access only to people you would give these keys to. Workflows
+run from forks get no secrets.
+
+**In the job.** Credentials are read from the variable, read-only: a write
+fails rather than leaving CI and your computer with different values. Every
+value is registered with the masker as the bundle loads, and also with the
+runner (`::add-mask::`), so it is hidden even in output vibe-deploy never sees
+(a build tool's). Migrations make the job connect to your Neon database to
+read Drizzle's `__drizzle_migrations` table, over TLS (a production deploy
+from your computer does the same once `vibe-deploy ci` has uploaded the
+secret).
+
+**Rotating.** After a key changes on your computer (`credentials --add`, a
+recreated webhook, `secrets set`), run `vibe-deploy ci --refresh`; a deploy on
+your computer warns when you forget. `vibe-deploy ci --remove` deletes the
+secret and the workflow.
 
 ---
 
@@ -213,7 +254,8 @@ Only the providers' official APIs, over HTTPS:
 | Resend | `api.resend.com` via the official SDK |
 
 Beyond these, vibe-deploy contacts only your own deployed site (health checks,
-`--verify` checks). No telemetry, no analytics.
+`--verify` checks) and, in GitHub Actions only, your Neon database (see
+[GitHub Actions](#github-actions)). No telemetry, no analytics.
 
 ---
 
@@ -223,6 +265,7 @@ Beyond these, vibe-deploy contacts only your own deployed site (health checks,
    attacker.
 2. `vibe-deploy setup --only <provider> --reconfigure` with a new credential.
 3. `vibe-deploy deploy`, so the hosts get the new value.
+4. If GitHub Actions deploys the project: `vibe-deploy ci --refresh`.
 
 For a leaked Stripe webhook signing secret, delete the endpoint in the Stripe
 dashboard and re-deploy: a new endpoint is created and its new secret pushed.

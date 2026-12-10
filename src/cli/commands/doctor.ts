@@ -86,7 +86,11 @@ export async function doctorCommand(options: DoctorOptions = {}): Promise<number
         : undefined,
   });
 
-  if (!(await isSetupComplete())) {
+  // CI (VIBE_DEPLOY_CREDENTIALS): the bundle holds this project's connections
+  // only, and nothing is set up or reconnected on the runner.
+  const readOnly = backend.readOnly === true;
+
+  if (!readOnly && !(await isSetupComplete())) {
     results.push({
       name: 'First-time setup',
       status: 'warn',
@@ -97,8 +101,11 @@ export async function doctorCommand(options: DoctorOptions = {}): Promise<number
 
   // --- Connections (the same test as `credentials --test`) -----------------
   for (const check of await checkConnections()) {
-    const reconnect = `Run: vibe-deploy credentials --add ${check.id}`;
+    const reconnect = readOnly
+      ? `On your computer: vibe-deploy credentials --add ${check.id}, then: vibe-deploy ci --refresh`
+      : `Run: vibe-deploy credentials --add ${check.id}`;
     if (!check.configured) {
+      if (readOnly) continue;
       results.push({ name: `${check.title} not configured`, status: 'warn', fix: [reconnect] });
     } else if (check.ok) {
       results.push({ name: `${check.title} authenticated${check.account ? ` (${check.account})` : ''}`, status: 'ok' });

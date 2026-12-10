@@ -21,6 +21,8 @@ import { readGitState } from '../../utils/git.js';
 import { detectDrizzle } from '../../migrations/drizzle.js';
 import { describeRollback } from '../../deployment/rollback.js';
 import { checkConnections } from '../../credentials/connections.js';
+import { isReadOnlyStore } from '../../credentials/store.js';
+import { CREDENTIALS_ENV } from '../../credentials/backends/environment.js';
 
 export interface StatusOptions {
   cwd: string;
@@ -103,11 +105,13 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   const services = await serviceStatuses(config);
   const used = services.filter((service) => service.enabledInProject);
   const checks = options.offline ? [] : await checkConnections(used.map((service) => service.id));
+  // CI: a service missing from VIBE_DEPLOY_CREDENTIALS means the uploaded copy is out of date.
+  const hint = (await isReadOnlyStore()) ? () => `not in ${CREDENTIALS_ENV} - on your computer: vibe-deploy ci --refresh` : addHint;
   const remote = checks.map((check) => ({
     id: check.id,
     title: check.title,
     ok: check.ok,
-    detail: !check.configured ? addHint(check.id) : check.ok ? (check.account ?? 'connected') : (check.error ?? 'failed'),
+    detail: !check.configured ? hint(check.id) : check.ok ? (check.account ?? 'connected') : (check.error ?? 'failed'),
   }));
 
   // --- Production ----------------------------------------------------------
