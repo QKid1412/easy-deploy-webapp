@@ -139,6 +139,11 @@ together, `VERCEL_ORG_ID` (the team, or your user id) and `VERCEL_PROJECT_ID`.
 `.vercel/.env.*.local`: `.vercel` is git-ignored first, secret-looking values
 are masked in the output, and the files are deleted afterwards, even when the
 build fails.
+On Windows, a Next.js project is not built locally: `vercel deploy` (no
+`--prebuilt`) uploads the code and Vercel builds it, because a local Windows
+build writes symlinks with absolute `D:\` paths that break on Vercel's Linux
+servers. Any other project falls back to that when `vercel build` fails with
+`EPERM … symlink`.
 Without the CLI: a Git deployment through the REST API (needs GitHub), polled
 until `READY`, `ERROR` or `CANCELED` (20-minute limit). `--preview` deploys a
 preview instead of production.

@@ -16,6 +16,7 @@ import {
   type VibeConfig,
 } from '../config/schema.js';
 import { describeAutoDeploy, productionDeploysOff } from './auto-deploy.js';
+import { buildsRemotely } from '../providers/vercel/index.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
@@ -255,7 +256,7 @@ export function buildSteps(
   }
   if (backend) steps.push(`Build and deploy the backend (on Render, ${backend.runtime})`);
   if (website) {
-    steps.push(hasVercelCli ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');
+    steps.push(hasVercelCli && !buildsRemotely(config) ? 'Build (locally, via the Vercel CLI)' : 'Build (on Vercel)');
     steps.push('Deploy');
   }
   steps.push('Verify deployment');

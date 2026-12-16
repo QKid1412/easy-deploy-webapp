@@ -285,7 +285,14 @@ class VercelProvider implements Provider {
       {
         provider: 'vercel',
         kind: 'update',
-        title: (await hasCommand('vercel')) ? 'Build locally with the Vercel CLI' : 'Build on Vercel',
+        title: !(await hasCommand('vercel'))
+          ? 'Build on Vercel'
+          : buildsRemotely(context.config)
+            ? 'Upload with the Vercel CLI and build on Vercel'
+            : 'Build locally with the Vercel CLI',
+        ...(buildsRemotely(context.config) && (await hasCommand('vercel'))
+          ? { detail: 'A Next.js build made on Windows writes symlinks with Windows paths that break on Vercel.' }
+          : {}),
       },
       {
         provider: 'vercel',
@@ -804,6 +811,11 @@ class VercelProvider implements Provider {
     const baseArgs = scope ? ['--scope', scope] : [];
     const env = { ...process.env, ...cliEnvironment(token, orgId, projectId) };
 
+    if (buildsRemotely(context.config)) {
+      logger.step('Uploading the code for Vercel to build (a Next.js build made on Windows does not run on Vercel)');
+      return this.uploadWithCli(context, env, baseArgs, projectName, false);
+    }
+
     // 1. Pull project settings + environment so the local build matches Vercel.
     const pull = await run(
       'vercel',
@@ -828,6 +840,13 @@ class VercelProvider implements Provider {
       env,
       timeout: 20 * 60 * 1000,
     });
+    if (!build.ok && isWindowsSymlinkFailure(build.stderr || build.stdout)) {
+      // Windows refuses the symlinks `vercel build` writes (without Developer
+      // Mode or admin rights), and the ones it does write hold absolute D:\
+      // paths that break on Vercel's Linux servers: let Vercel build instead.
+      logger.warn('The local build could not create symlinks (EPERM), which Windows often refuses. Uploading the code for Vercel to build instead.');
+      return this.uploadWithCli(context, env, baseArgs, projectName, false);
+    }
     if (!build.ok) {
       throw new VibeError('Build failed', {
         provider: 'vercel',
@@ -842,19 +861,38 @@ class VercelProvider implements Provider {
     logger.success('Build successful');
 
     // 3. Upload the prebuilt output.
+    return this.uploadWithCli(context, env, baseArgs, projectName, true);
+  }
+
+  /**
+   * `vercel deploy`: the prebuilt output, or (prebuilt false) the source,
+   * which Vercel then builds on its own servers.
+   */
+  private async uploadWithCli(
+    context: DeploymentContext,
+    env: NodeJS.ProcessEnv,
+    baseArgs: string[],
+    projectName: string,
+    prebuilt: boolean,
+  ): Promise<DeployOutcome> {
+    const production = context.target === 'production';
     const deploy = await run(
       'vercel',
-      ['deploy', '--prebuilt', ...(production ? ['--prod'] : []), '--yes', ...baseArgs],
-      { cwd, env, timeout: 20 * 60 * 1000 },
+      ['deploy', ...(prebuilt ? ['--prebuilt'] : []), ...(production ? ['--prod'] : []), '--yes', ...baseArgs],
+      { cwd: context.projectRoot, env, timeout: 20 * 60 * 1000 },
     );
     if (!deploy.ok) {
-      throw new VibeError('Deployment failed', {
+      throw new VibeError(prebuilt ? 'Deployment failed' : 'Build or deployment on Vercel failed', {
         provider: 'vercel',
         reason: tail(deploy.stderr || deploy.stdout, 40),
-        fix: ['Check the output above, then re-run: vibe-deploy deploy'],
+        fix: [
+          prebuilt ? 'Check the output above, then re-run: vibe-deploy deploy' : 'Read the build log: the "Inspect" link above, or the Vercel dashboard',
+          ...(prebuilt ? [] : ['Reproduce locally with: npm run build']),
+        ],
         changesMade: true,
       });
     }
+    if (!prebuilt) logger.success('Built and deployed on Vercel');
 
     // The CLI prints the one-off deployment URL. Production keeps the resolved
     // production address: state, env vars and the health check all use it.
@@ -926,6 +964,20 @@ async function plannedRepository(context: DeploymentContext): Promise<string | n
   const git = await readGitState(context.projectRoot);
   if (git.githubRepo) return `${git.githubRepo.owner}/${git.githubRepo.repo}`;
   return named?.includes('/') ? named : null;
+}
+
+/**
+ * Next.js on Windows is built by Vercel, not locally: `vercel build` there
+ * writes symlinks with absolute Windows paths into the output, which break
+ * on Vercel's Linux servers.
+ */
+export function buildsRemotely(config: VibeConfig, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && config.deployment.framework === 'nextjs';
+}
+
+/** `vercel build` failed because Windows refused to create a symlink. */
+export function isWindowsSymlinkFailure(output: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /EPERM[^\n]*symlink/i.test(output);
 }
 
 /** GitHub owner and repository names are case-insensitive. */
