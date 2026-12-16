@@ -425,10 +425,13 @@ export async function runGuidedDeploy(options: GuidedDeployOptions): Promise<num
   if (!config) return 0;
 
   // --- Git -----------------------------------------------------------------
-  const git = await ensureGitReady(projectRoot, config.services.github);
-  if (git.stop) return 0;
-  if (git.github !== config.services.github) {
-    config = await updateServices(projectRoot, analysis, config, { ...config.services, github: git.github });
+  // With github.push: false nothing is committed or pushed, so git needs no setup.
+  if (config.github?.push !== false) {
+    const git = await ensureGitReady(projectRoot, config.services.github);
+    if (git.stop) return 0;
+    if (git.github !== config.services.github) {
+      config = await updateServices(projectRoot, analysis, config, { ...config.services, github: git.github });
+    }
   }
 
   // --- Accounts ------------------------------------------------------------

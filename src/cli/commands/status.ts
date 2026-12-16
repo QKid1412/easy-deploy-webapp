@@ -21,6 +21,7 @@ import { readGitState } from '../../utils/git.js';
 import { detectDrizzle } from '../../migrations/drizzle.js';
 import { detectPrisma } from '../../migrations/prisma.js';
 import { describeRollback } from '../../deployment/rollback.js';
+import { describeAutoDeploy, productionDeploysOff } from '../../deployment/auto-deploy.js';
 import { checkConnections } from '../../credentials/connections.js';
 import { isReadOnlyStore } from '../../credentials/store.js';
 import { CREDENTIALS_ENV } from '../../credentials/backends/environment.js';
@@ -123,6 +124,7 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
   const { url, healthPath, options: probeOptions } = productionTarget(config, state);
   let health: Awaited<ReturnType<typeof verifyDeployment>> | null = null;
   if (url && !options.offline) health = await verifyDeployment(url, healthPath, probeOptions);
+  const autoDeploy = describeAutoDeploy(config, state, await productionDeploysOff(options.cwd, config));
 
   if (options.json) {
     logger.json({
@@ -137,6 +139,7 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
         lastDeployAt: state.lastDeployAt ?? null,
         lastDeployTarget: state.lastDeployTarget ?? null,
         lastRollback: state.lastRollback ?? null,
+        autoDeploy: autoDeploy ? { status: autoDeploy.line, ok: autoDeploy.ok, warnings: autoDeploy.warnings } : null,
       },
     });
     return 0;
@@ -192,6 +195,10 @@ export async function statusCommand(options: StatusOptions): Promise<number> {
         health.reachable ? colors.green('Healthy') : colors.red(`Unreachable - ${health.message}`),
       );
     }
+  }
+  if (autoDeploy) {
+    logger.keyValue('Auto-deploy', autoDeploy.ok ? autoDeploy.line : colors.red(autoDeploy.line));
+    for (const warning of autoDeploy.warnings) logger.warn(warning);
   }
 
   logger.print('');

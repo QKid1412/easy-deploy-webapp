@@ -43,6 +43,27 @@ export interface VercelProject {
    * `?rollbackInfo=true`; otherwise always null.
    */
   lastAliasRequest?: VercelAliasRequest | null;
+  /**
+   * The connected git repository, when there is one. For GitHub, `org` is
+   * the owner and `repo` the repository name; `productionBranch` is the
+   * branch Vercel deploys to production.
+   */
+  link?: VercelGitLink | null;
+}
+
+export interface VercelGitLink {
+  type?: string;
+  org?: string;
+  repo?: string;
+  repoId?: number;
+  productionBranch?: string;
+}
+
+/** "owner/repo" for a GitHub link, null for no link or another git host. */
+export function linkedRepository(link: VercelGitLink | null | undefined): string | null {
+  if (!link || !link.type?.startsWith('github') || !link.repo) return null;
+  // `repo` is the bare name; older responses gave "owner/repo".
+  return link.repo.includes('/') ? link.repo : link.org ? `${link.org}/${link.repo}` : null;
 }
 
 /** A promote or rollback job (`lastAliasRequest` on the project). */
@@ -145,13 +166,23 @@ export class VercelClient {
     return this.http.post<VercelProject>('v10/projects', input, { query: this.scope() });
   }
 
-  /** Connects an existing project to a GitHub repository (idempotent). */
+  /**
+   * Connects an existing project to a GitHub repository
+   * (POST /v9/projects/{id}/link). Fails when the Vercel GitHub app cannot
+   * see the repository. Not in Vercel's current REST reference, which offers
+   * no other way to do it (the dashboard uses this endpoint).
+   */
   async linkRepository(projectId: string, repo: string): Promise<void> {
     await this.http.post(
       `v9/projects/${encodeURIComponent(projectId)}/link`,
       { type: 'github', repo },
       { query: this.scope() },
     );
+  }
+
+  /** Disconnects the project's git repository (DELETE /v9/projects/{id}/link). Same caveat as linkRepository. */
+  async unlinkRepository(projectId: string): Promise<void> {
+    await this.http.delete(`v9/projects/${encodeURIComponent(projectId)}/link`, { query: this.scope() });
   }
 
   /**

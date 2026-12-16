@@ -18,7 +18,7 @@
  * the next production deploy moves forward again (and promotes its Vercel
  * deployment, which Vercel requires after a rollback).
  */
-import type { VibeConfig } from '../config/schema.js';
+import { productionBranch, vercelAutoDeploy, type VibeConfig } from '../config/schema.js';
 import { requireConfig } from '../config/load.js';
 import { colors, logger } from '../core/logger.js';
 import * as ui from '../core/ui.js';
@@ -755,13 +755,16 @@ async function executeRollback(
   if (plan.website) {
     logger.info(
       'Vercel keeps production on this version: new deployments do not go live by themselves until one is promoted. ' +
+        (vercelAutoDeploy(config) && after.vercel?.git?.status !== 'unlinked'
+          ? `With auto-deploy on, pushes to ${productionBranch(config)} still build, but stay off production. `
+          : '') +
         '`vibe-deploy deploy` does that for you.',
     );
   }
   if (plan.backend) {
     logger.info(
       config.backend?.render.autoDeploy
-        ? `Render auto-deploy is still on: the next push to ${config.github?.defaultBranch ?? 'the deploy branch'} replaces this rollback.`
+        ? `Render auto-deploy is still on: the next push to ${productionBranch(config)} replaces this rollback.`
         : 'Render auto-deploy is unchanged (a rollback through the API does not turn it off).',
     );
   }

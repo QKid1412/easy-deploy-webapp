@@ -32,6 +32,25 @@ export interface VercelState {
   createdByVibeDeploy?: boolean;
   /** Web Analytics was switched on for the project by vibe-deploy. */
   analyticsEnabled?: boolean;
+  /** The project's git link as the last deploy left it (what `status` reports as auto-deploy). */
+  git?: VercelGitState;
+}
+
+/**
+ * linked: connected to the expected repository; Vercel deploys every push.
+ * unlinked: not connected; pushes deploy nothing.
+ * other-repo: connected to `repo`, not to `expected`; left as it is.
+ * no-access: connecting to `expected` failed (usually the Vercel GitHub app cannot see it).
+ */
+export interface VercelGitState {
+  status: 'linked' | 'unlinked' | 'other-repo' | 'no-access';
+  /** The repository the project is connected to, as Vercel reports it. */
+  repo?: string;
+  /** The repository vibe-deploy wanted it connected to. */
+  expected?: string;
+  /** Vercel's production branch for the connected repository. */
+  productionBranch?: string;
+  checkedAt: string;
 }
 
 export interface NeonState {
@@ -192,6 +211,11 @@ export interface CiState {
    */
   bundleHash?: string;
   uploadedAt?: string;
+  /**
+   * `vibe-deploy ci` added `git.deploymentEnabled.<branch>: false` to this
+   * vercel.json (relative to the project root); `ci --remove` takes it out again.
+   */
+  vercelJson?: { path: string; branch: string; createdFile: boolean };
 }
 
 export interface ProjectState {

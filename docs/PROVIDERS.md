@@ -40,19 +40,35 @@ stops, if there is none); a Vercel CLI build still uses the folder as it is.
 Missing `user.name`/`user.email` stops with the `git config` commands to run.
 
 The current branch is pushed, also before its first commit. Render and
-Vercel's Git deployments build production from `defaultBranch`, so a
-production deploy from another branch asks first (default no; a
-non-interactive run stops with `Not on the production branch`).
+Vercel's Git deployments build production from the production branch
+(`deployment.productionBranch`, default `defaultBranch`), so a production
+deploy from another branch asks first (default no; a non-interactive run stops
+with `Not on the production branch`).
 
 Before the push, the privacy check runs - see
 [SECURITY.md](SECURITY.md#the-privacy-gate).
 
+When `origin` is a GitHub SSH address and the push fails (e.g. no SSH key on
+GitHub), it is retried once over HTTPS with the stored GitHub token. The token
+reaches git through a credential helper reading an environment variable: it is
+in no URL, argument or file, the user's own credential helpers are off for
+that command (so none stores it), and `origin` keeps its SSH address.
+
+**Link without pushing.** With `push: false`, nothing is initialised,
+committed, pushed or created, `origin` is not touched and the privacy check
+does not run: `repository` (required, `owner/repo`) is looked up through the
+GitHub API with the stored token and recorded, so Vercel can link it and Render
+build from it. A repository the token cannot see stops the deploy
+(`Repository <owner>/<repo> was not found`). This works with
+`services.github` on or off.
+
 ```ts
 github: {
-  repository: "owner/repo",   // optional
+  repository: "owner/repo",   // optional ("owner/repo" required with push: false)
   visibility: "private",      // default; with no github block, the setup default
-  defaultBranch: "main",      // production branch
-  createIfMissing: true       // false: never create the repository
+  defaultBranch: "main",      // branch for git init; production branch unless deployment.productionBranch is set
+  createIfMissing: true,      // false: never create the repository
+  push: true                  // false: never commit or push, only look the repository up
 }
 ```
 
@@ -63,8 +79,41 @@ github: {
 Owns the website project, its production URL and its environment variables.
 
 **Project.** Reused by recorded id, then by name; otherwise created with the
-detected framework, `rootDirectory`, build/install/output commands and the
-GitHub repository. An existing git link is never re-pointed.
+detected framework, `rootDirectory`, build/install/output commands and (with
+auto-deploy on) the GitHub repository.
+
+**Auto-deploy** (`deployment.autoDeploy`). On, Vercel's GitHub app deploys
+every push: the production branch to production, other branches as previews.
+Left out of the file it is on whenever a GitHub repository is known, which is
+what earlier versions always did; `init` writes it for new projects (Advanced
+Mode asks). Each deploy makes the project's git link match:
+
+| Situation | What happens |
+| --- | --- |
+| On, not linked | Linked (`POST /v9/projects/{id}/link`). |
+| On, linked to this repository | Nothing to do. |
+| On, linked to another repository | Left as it is; a warning names both. |
+| On, the link fails | Warning: Vercel can't see the repository - give the Vercel GitHub app access in *GitHub → Settings → Applications → Vercel → Repository access*. The deploy continues. |
+| Off, linked | Asks (default no; a run that cannot ask follows the config), then unlinks (`DELETE /v9/projects/{id}/link`). |
+| Off, no Vercel CLI | Stops before changing Vercel: without the CLI the website is deployed through the link. |
+
+The outcome is recorded in `state.vercel.git`; `status` shows it
+(`Auto-deploy: on, main → production`, `off`, or `not working - …`), and
+`deploy --dry-run` lists the link or unlink step. Neither link endpoint is in
+Vercel's current REST reference (they are what the dashboard uses).
+
+The production branch is `deployment.productionBranch` (default
+`github.defaultBranch`, else `main`). Vercel's REST API cannot set it, so when
+the linked repository's production branch differs, the deploy and `status`
+warn: change it in *project → Settings → Git*, or set `productionBranch` to
+match.
+
+Vercel's own deploys do not run migrations, so with migrations enabled a
+pushed commit with a new migration goes live before the database has it: the
+dry run and `status` warn. Use `vibe-deploy ci`, which can turn Vercel's own
+production deploys off ([SETUP.md](SETUP.md#deploying-from-github-actions)), or
+deploy (and so migrate) before merging. After a rollback, pushes still build
+but stay off production until a deploy promotes one (see *Rollback*).
 
 **URL first.** The production URL is resolved from the project's domains
 *before* the build, so the Stripe webhook and its signing secret go into the
@@ -90,6 +139,11 @@ together, `VERCEL_ORG_ID` (the team, or your user id) and `VERCEL_PROJECT_ID`.
 `.vercel/.env.*.local`: `.vercel` is git-ignored first, secret-looking values
 are masked in the output, and the files are deleted afterwards, even when the
 build fails.
+On Windows, a Next.js project is not built locally: `vercel deploy` (no
+`--prebuilt`) uploads the code and Vercel builds it, because a local Windows
+build writes symlinks with absolute `D:\` paths that break on Vercel's Linux
+servers. Any other project falls back to that when `vercel build` fails with
+`EPERM … symlink`.
 Without the CLI: a Git deployment through the REST API (needs GitHub), polled
 until `READY`, `ERROR` or `CANCELED` (20-minute limit). `--preview` deploys a
 preview instead of production.
@@ -123,7 +177,9 @@ deployment: {
   installCommand: null,
   outputDirectory: null,
   domains: [],
-  analytics: true
+  analytics: true,
+  autoDeploy: true,           // left out: on when a GitHub repository is known
+  productionBranch: "main"    // left out: github.defaultBranch, else "main"
 },
 healthCheckPath: "/"  // probed after deploy (falls back to "/")
 ```

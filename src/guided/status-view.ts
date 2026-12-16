@@ -8,6 +8,7 @@ import * as ui from '../core/ui.js';
 import { loadConfig } from '../config/load.js';
 import { readState } from '../deployment/state.js';
 import { describeRollback } from '../deployment/rollback.js';
+import { describeAutoDeploy, productionDeploysOff } from '../deployment/auto-deploy.js';
 import { verifyDeployment } from '../deployment/verify.js';
 import { productionTarget, serviceStatuses } from '../cli/commands/status.js';
 import { PROVIDER_GUIDES } from '../guide/catalog.js';
@@ -50,6 +51,11 @@ export async function friendlyStatus(projectRoot: string, options: { offline?: b
   }
   const rolledBack = describeRollback(state.lastRollback);
   if (rolledBack) say(`${colors.dim('Rolled back:')}   ${colors.yellow(rolledBack)}`);
+  const autoDeploy = describeAutoDeploy(config, state, await productionDeploysOff(projectRoot, config));
+  if (autoDeploy) {
+    say(`${colors.dim('Auto-deploy:')}   ${autoDeploy.ok ? autoDeploy.line : colors.yellow(autoDeploy.line)}`);
+    for (const warning of autoDeploy.warnings) caution(warning);
+  }
   blank();
 
   if (url && !options.offline) {

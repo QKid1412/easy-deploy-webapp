@@ -58,7 +58,9 @@ The first run connects your accounts (once per computer). Then choose
   an encrypted GitHub Actions secret, after you confirm.
 - **Nothing private is pushed.** Before anything goes to GitHub, your files
   and the whole git history are scanned for `.env` files, keys and the exact
-  values you entered; the deploy stops if one is found.
+  values you entered; the deploy stops if one is found. To keep vibe-deploy
+  from committing or pushing at all, set `github: { repository: "owner/repo",
+  push: false }`.
 - **No data loss by accident.** A migration that drops, truncates or
   unconditionally deletes stops the deploy until you type
   `DELETE PRODUCTION DATA` (or pass `deploy --force`).
@@ -88,12 +90,12 @@ everything.
 | `vibe-deploy setup` | Connect your accounts (once per computer) |
 | `vibe-deploy explain` | What does my app need? Changes nothing |
 | `vibe-deploy deploy` | Put this app online |
-| `vibe-deploy status` | Is my app live? When did it last deploy? Which services does it use, and are they connected? |
+| `vibe-deploy status` | Is my app live? When did it last deploy? Does every push deploy (auto-deploy)? Which services does it use, and are they connected? |
 | `vibe-deploy rollback` | Site broke after a deploy? Put the previous version back (asks first; the database stays as it is) |
 | `vibe-deploy credentials` | See, test, add, reconnect or remove connections |
 | `vibe-deploy secrets [list\|set\|remove] [KEY]` | Values your app needs that no provider supplies (e.g. an AI key), kept in the OS secure store |
 | `vibe-deploy privacy` | Check what a push would publish (files and history); pushes nothing |
-| `vibe-deploy ci [--refresh\|--remove\|--no-secret]` | Deploy from GitHub Actions on every push to the production branch - see [docs/SETUP.md](docs/SETUP.md#deploying-from-github-actions) |
+| `vibe-deploy ci [--refresh\|--remove\|--no-secret]` | Deploy from GitHub Actions on every push to the production branch (and, if you agree, make it the only production deployer) - see [docs/SETUP.md](docs/SETUP.md#deploying-from-github-actions) |
 | `vibe-deploy marketing-check [--only seo,analytics,email,payments,launch] [--fix] [--verify]` | Can people find it, can you measure it, can it email and take payments? `--fix` offers safe fixes one by one |
 | `vibe-deploy help [topic]` | Plain-English answers: `help stripe`, `help "api key"` |
 | `vibe-deploy mode [beginner\|advanced]` | Plain English (default), or show ids, variable names and raw logs |

@@ -24,6 +24,9 @@ export const RENDER_REGIONS = ['oregon', 'ohio', 'virginia', 'frankfurt', 'singa
 export const APP_TARGETS = ['web', 'backend', 'both'] as const;
 export type AppTarget = (typeof APP_TARGETS)[number];
 
+/** A GitHub repository named as "owner/repo". */
+const REPOSITORY_FULL_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+$/;
+
 /** Environment variable names: upper-case letters, digits and underscores. */
 const ENV_KEY = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Use UPPER_SNAKE_CASE names, e.g. CLERK_SECRET_KEY');
 
@@ -166,6 +169,15 @@ export const vibeConfigSchema = z.object({
        * the `@vercel/analytics` component the app needs to report visits.
        */
       analytics: z.boolean().default(true),
+      /**
+       * Vercel deploys every push through its GitHub app: the production
+       * branch to production, other branches as previews. Each deploy links
+       * the repository when on and unlinks it when off. Left out: on whenever
+       * a GitHub repository is known, which is what earlier versions did.
+       */
+      autoDeploy: z.boolean().optional(),
+      /** The branch that is production. Left out: github.defaultBranch, else "main". */
+      productionBranch: z.string().trim().min(1).optional(),
     })
     .prefault({ provider: 'vercel', domains: [], analytics: true }),
 
@@ -208,7 +220,23 @@ export const vibeConfigSchema = z.object({
       visibility: z.enum(['private', 'public']).default('private'),
       /** When false, deploy fails instead of creating a repository. */
       createIfMissing: z.boolean().default(true),
+      /** Branch for `git init`, and the production branch unless deployment.productionBranch names another. */
       defaultBranch: z.string().default('main'),
+      /**
+       * false: vibe-deploy never commits or pushes. The repository named in
+       * `repository` ("owner/repo", must exist) is only looked up, so Vercel
+       * can be linked to it and Render can build from it.
+       */
+      push: z.boolean().default(true),
+    })
+    .superRefine((value, ctx) => {
+      if (value.push === false && !REPOSITORY_FULL_NAME.test(value.repository ?? '')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['repository'],
+          message: 'With push: false, name the repository as "owner/repo": vibe-deploy only looks it up, it never creates one.',
+        });
+      }
     })
     .optional(),
 
@@ -465,7 +493,32 @@ export function parseConfig(value: unknown): ConfigParseResult {
   };
 }
 
-/** Cross-field rules that the shape-level schema cannot express. */
+/**
+ * The project uses a GitHub repository: vibe-deploy pushes to it
+ * (services.github), or only looks it up (github.push: false).
+ */
+export function usesGitHub(config: VibeConfig): boolean {
+  return config.services.github || config.github?.push === false;
+}
+
+/** vibe-deploy commits and pushes to GitHub during a deploy. */
+export function pushesToGitHub(config: VibeConfig): boolean {
+  return config.services.github && config.github?.push !== false;
+}
+
+/** The branch that is production (Vercel, a new Render service, the CI workflow, the push guard). */
+export function productionBranch(config: VibeConfig): string {
+  return config.deployment.productionBranch ?? config.github?.defaultBranch ?? 'main';
+}
+
+/**
+ * Vercel should deploy every push (deployment.autoDeploy): on unless set to
+ * false, for a Vercel website with a GitHub repository.
+ */
+export function vercelAutoDeploy(config: VibeConfig): boolean {
+  return config.deployment.provider === 'vercel' && usesGitHub(config) && config.deployment.autoDeploy !== false;
+}
+
 /** Migrations run on deploy: the ORM is Drizzle or Prisma and migrations are not switched off. */
 export function runsMigrations(config: VibeConfig): boolean {
   return config.services.orm !== 'none' && config.migrations?.enabled !== false;
@@ -507,10 +560,22 @@ export function validateConsistency(config: VibeConfig): ConfigValidationIssue[]
     });
   }
 
-  if (config.backend && !config.services.github) {
+  if (config.backend && !usesGitHub(config)) {
     issues.push({
       path: 'services.github',
       message: 'The backend is built from your GitHub repository, so GitHub must be enabled.',
+    });
+  }
+
+  if (config.deployment.provider !== 'vercel' && config.deployment.autoDeploy !== undefined) {
+    issues.push({ path: 'deployment.autoDeploy', message: 'There is no Vercel website, so there is nothing to auto-deploy. Remove it.' });
+  }
+
+  if (config.deployment.autoDeploy === true && !usesGitHub(config) && config.deployment.provider === 'vercel') {
+    issues.push({
+      path: 'deployment.autoDeploy',
+      message:
+        'Auto-deploy needs a GitHub repository. Set services.github to true, or name one with github: { repository: "owner/repo", push: false }.',
     });
   }
 

@@ -341,6 +341,11 @@ export async function buildConfig(
   const hosting = current?.deployment.provider ?? detection.hosting;
   let analytics = options.analytics ?? current?.deployment.analytics ?? true;
 
+  // Auto-deploy needs a repository: one vibe-deploy pushes to, or one named with push: false.
+  const hasRepository = services.github || current?.github?.push === false;
+  // A new project gets it written out (on, as earlier versions behaved); an existing file keeps its choice.
+  let autoDeploy = hosting === 'vercel' && hasRepository ? (current ? current.deployment.autoDeploy : true) : undefined;
+
   if (options.interactive && hosting === 'vercel') {
     ui.heading('Vercel');
     analytics = await ui.confirm({
@@ -348,6 +353,14 @@ export async function buildConfig(
       initialValue: analytics,
       fallback: analytics,
     });
+    if (hasRepository) {
+      autoDeploy = await ui.confirm({
+        message: 'Let Vercel deploy every push to GitHub (auto-deploy)? The production branch goes live; other branches get previews.',
+        initialValue: autoDeploy ?? true,
+        fallback: autoDeploy ?? true,
+        advanced: true,
+      });
+    }
   }
 
   const draft: Record<string, unknown> = {
@@ -360,6 +373,7 @@ export async function buildConfig(
       rootDirectory: current?.deployment.rootDirectory ?? detection.webRoot ?? undefined,
       domains: current?.deployment.domains ?? [],
       analytics,
+      autoDeploy,
     },
     services,
     secrets: current?.secrets ?? [],
@@ -396,11 +410,17 @@ export async function buildConfig(
   }
 
   // --- GitHub --------------------------------------------------------------
-  if (services.github) {
+  if (!services.github && current?.github?.push === false) {
+    // A repository used only for linking (github.push: false) is kept as it is.
+    draft.github = current.github;
+  } else if (services.github) {
     const git = await readGitState(projectRoot);
-    const existingRepo = git.githubRepo
-      ? `${git.githubRepo.owner}/${git.githubRepo.repo}`
-      : current?.github?.repository;
+    const linkOnly = current?.github?.push === false;
+    const existingRepo = linkOnly
+      ? current?.github?.repository
+      : git.githubRepo
+        ? `${git.githubRepo.owner}/${git.githubRepo.repo}`
+        : current?.github?.repository;
 
     if (git.githubRepo && options.interactive) {
       logger.print('');
@@ -426,6 +446,7 @@ export async function buildConfig(
       visibility,
       createIfMissing: true,
       defaultBranch: git.branch ?? 'main',
+      ...(linkOnly ? { push: false } : {}),
     };
   }
 
