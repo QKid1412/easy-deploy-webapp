@@ -501,7 +501,8 @@ class VercelProvider implements Provider {
     // failure whether the repository is linked anyway (another run, or the dashboard).
     const after = await client.getProject(projectId).catch(() => null);
     const linked = linkedRepository(after?.link);
-    if (sameRepository(linked, repo) || (!failure && !linked)) {
+    // A request that succeeded counts only when the project couldn't be read back.
+    if (sameRepository(linked, repo) || (!failure && !after)) {
       logger.success(`Linked ${repo}: auto-deploy on, every push deploys`);
       return record({ status: 'linked', repo: linked ?? repo, expected: repo, productionBranch: after?.link?.productionBranch ?? undefined });
     }

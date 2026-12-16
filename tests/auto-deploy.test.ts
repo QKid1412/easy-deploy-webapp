@@ -241,6 +241,13 @@ describe('linking the repository on deploy', () => {
     expect(printed()).not.toContain("can't see");
   });
 
+  it('does not claim a link that the project does not show after the request', async () => {
+    mockVercel([project(), project()]);
+    const context = await provision();
+    expect(context.state.vercel?.git).toMatchObject({ status: 'no-access', expected: 'acme/test-app' });
+    expect(printed()).toContain("Vercel can't see acme/test-app");
+  });
+
   it("warns when Vercel's production branch differs", async () => {
     mockVercel([project(githubLink('acme/test-app', 'master'))]);
     await provision();
