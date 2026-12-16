@@ -106,7 +106,12 @@ export const renderServiceSchema = z
      * passes). Left out, Render only checks that the port accepts connections.
      */
     healthCheckPath: z.string().startsWith('/').optional(),
-    plan: z.string().default('starter'),
+    /**
+     * Render plan for a NEW service ("free", "starter", ...). Left out: "free"
+     * (charges nothing, sleeps when idle), or "starter" when the service uses
+     * a disk or preDeployCommand, which only paid plans have.
+     */
+    plan: z.string().optional(),
     region: z.enum(RENDER_REGIONS).default('oregon'),
     numInstances: z.number().int().min(1).default(1),
     /** Persistent disk (paid plans). Data outside it is lost on every deploy. */
@@ -128,7 +133,11 @@ export const renderServiceSchema = z
         path: [value.buildCommand ? 'startCommand' : 'buildCommand'],
       });
     }
-  });
+  })
+  .transform((value) => ({
+    ...value,
+    plan: value.plan ?? (value.disk || value.preDeployCommand ? 'starter' : 'free'),
+  }));
 
 export const vibeConfigSchema = z.object({
   /** Schema version, so future releases can migrate old files. */

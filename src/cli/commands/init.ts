@@ -259,6 +259,31 @@ export interface BuildOptions {
 }
 
 /**
+ * The Render plan for a new backend service. Free unless the user picks a paid
+ * plan: nothing is charged by default. Asked only in an interactive init.
+ */
+async function renderPlan(options: BuildOptions): Promise<'free' | 'starter'> {
+  if (!options.interactive) return 'free';
+  return ui.select<'free' | 'starter'>({
+    message: 'Render plan for the backend',
+    options: [
+      {
+        value: 'free',
+        label: 'Free',
+        hint: 'no charge; sleeps after 15 minutes without visits, the next visit waits for it to wake (up to a minute); no disk',
+      },
+      {
+        value: 'starter',
+        label: 'Starter (paid)',
+        hint: 'always on, disk and pre-deploy commands allowed; Render bills it monthly (render.com/pricing)',
+      },
+    ],
+    initialValue: 'free',
+    fallback: 'free',
+  });
+}
+
+/**
  * Render settings for a detected backend. A Python app whose start command
  * could not be inferred is asked for one (or takes VIBE_DEPLOY_START_COMMAND).
  */
@@ -269,6 +294,7 @@ async function backendSettings(
   const backend = detection.backend as NonNullable<DetectionResult['backend']>;
   const base = {
     rootDirectory: backend.rootDirectory,
+    plan: await renderPlan(options),
     // A route the code really has; none found = Render checks the port instead.
     ...(backend.healthCheckPath ? { healthCheckPath: backend.healthCheckPath } : {}),
   };

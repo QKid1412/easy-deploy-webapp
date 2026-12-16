@@ -153,6 +153,13 @@ The backend deploys **before** the website, and both are health-checked. A
 disk or a `preDeployCommand` on the `free` plan is refused before anything is
 created.
 
+**Plan:** `init` asks (Free or Starter); `--yes` and Beginner Mode use `free`.
+A config without `plan` uses `free`, or `starter` when it has a disk or a
+`preDeployCommand` (paid-only). Free charges nothing but sleeps after 15 minutes
+without visits (the next visit waits up to a minute for it to wake) and has no
+disk or pre-deploy command. The plan applies when the service is created;
+change an existing service's plan in the Render dashboard.
+
 **Rollback** (`vibe-deploy rollback`): `POST /v1/services/{id}/rollback` with
 the newest earlier deploy that went live (`live` or `deactivated`) of a
 different commit, or `--to dep-…`; the new deploy is waited for like a
@@ -172,7 +179,7 @@ backend: {
     startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
     preDeployCommand: "alembic upgrade head",          // paid plans only
     healthCheckPath: "/api/v1/health",                 // left out: Render checks the port
-    plan: "starter",             // default; "free" sleeps, no disk or pre-deploy
+    plan: "starter",             // paid; needed for preDeployCommand. Default "free"
     region: "oregon",            // oregon | ohio | virginia | frankfurt | singapore
     numInstances: 1,
     autoDeploy: false            // default; vibe-deploy deploys explicitly
