@@ -167,7 +167,7 @@ class RenderProvider implements Provider {
         provider: 'render',
         kind: known ? 'reuse' : 'create',
         title: known ? `Reuse Render service "${name}"` : `Link or create Render service "${name}"`,
-        detail: `${shape}, ${settings.plan} plan, ${settings.region}${settings.disk ? `, ${settings.disk.sizeGB} GB disk at ${settings.disk.mountPath}` : ''}`,
+        detail: `${shape}, ${settings.plan} plan${settings.plan === 'free' ? ' (sleeps after 15 minutes idle; the next visit waits for it to wake)' : ''}, ${settings.region}${settings.disk ? `, ${settings.disk.sizeGB} GB disk at ${settings.disk.mountPath}` : ''}`,
       },
       { provider: 'render', kind: 'update', title: 'Set backend environment variables' },
       {

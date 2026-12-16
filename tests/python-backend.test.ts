@@ -19,6 +19,7 @@ import { NeonClient } from '../src/providers/neon/client.js';
 import { standardPostgresUrl, withUrlScheme } from '../src/providers/neon/url.js';
 import { saveCredentials } from '../src/credentials/manager.js';
 import { logger } from '../src/core/logger.js';
+import * as ui from '../src/core/ui.js';
 import { valueFor } from '../src/environment/manifest.js';
 import { makeConfig, makeContext, makeTempDir, removeDir, restoreStore, useIsolatedStore, writeProjectFile } from './helpers.js';
 
@@ -136,6 +137,43 @@ async function planWarnings(dir: string, config: VibeConfig): Promise<string[]> 
 // ---------------------------------------------------------------------------
 // init
 // ---------------------------------------------------------------------------
+
+describe('Render plan', () => {
+  afterEach(() => ui.setPromptDriver(null));
+
+  it('is free without asking in a non-interactive init, and when left out of the config', async () => {
+    const dir = await project(APP);
+    expect((await initConfig(dir)).backend?.render?.plan).toBe('free');
+    const parsed = parseConfig({ projectName: 'a', deployment: { provider: 'none' }, backend: { render: { runtime: 'docker' } } });
+    expect(parsed.config?.backend?.render?.plan).toBe('free');
+    // Paid-only features keep a hand-written config without a plan working.
+    const withDisk = parseConfig({ projectName: 'a', deployment: { provider: 'none' }, backend: { render: { runtime: 'docker', disk: { mountPath: '/data' } } } });
+    expect(withDisk.config?.backend?.render?.plan).toBe('starter');
+  });
+
+  it('is asked in an interactive init, free first, and the answer is written', async () => {
+    const dir = await project(APP);
+    const asked: Array<{ initialValue: unknown; values: unknown[] }> = [];
+    ui.setPromptDriver((request) => {
+      if (request.message.startsWith('Render plan')) {
+        asked.push({ initialValue: request.initialValue, values: (request.options ?? []).map((option) => option.value) });
+        return 'starter';
+      }
+      return request.initialValue ?? '';
+    });
+    const detection = await detectProject(dir);
+    const config = await buildConfig(dir, detection, detection.suggestion, { interactive: true });
+    expect(asked).toEqual([{ initialValue: 'free', values: ['free', 'starter'] }]);
+    expect(config.backend?.render?.plan).toBe('starter');
+  });
+
+  it('says in the deploy plan that a free backend sleeps', async () => {
+    const dir = await project(APP);
+    const plan = await buildPlan(makeContext(dir, await initConfig(dir)));
+    const render = plan.actions.find((action) => action.provider === 'render' && /Render service/.test(action.title));
+    expect(render?.detail).toMatch(/free plan \(sleeps after 15 minutes idle/);
+  });
+});
 
 describe('init for a Vite website + FastAPI backend', () => {
   it('writes a configuration that deploys', async () => {
