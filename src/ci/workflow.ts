@@ -36,6 +36,13 @@ export interface WorkflowOptions {
   migrationTool?: 'drizzle-kit' | 'prisma';
   /** Folder with vibe.config.ts, relative to the repository root ('' = root). */
   projectDirectory?: string;
+  /**
+   * Install the Vercel CLI, so the job builds the website itself
+   * (`vercel build` + `vercel deploy --prebuilt`) instead of asking Vercel
+   * for a Git deployment: needed when Vercel's own deploys of the branch are
+   * off (vercel.json) or the repository is not linked (auto-deploy off).
+   */
+  vercelCli?: boolean;
 }
 
 const LOCKFILES: Array<[string, PackageManager]> = [
@@ -146,6 +153,13 @@ export function renderWorkflow(options: WorkflowOptions): string {
     }
     lines.push(`      - name: Install app dependencies (${options.migrationTool ?? 'drizzle-kit'} runs the migrations)`, `        run: ${installCommand(install)}`);
     if (install.directory) lines.push(`        working-directory: ${quoted(install.directory)}`);
+  }
+
+  if (options.vercelCli) {
+    lines.push(
+      "      - name: Install the Vercel CLI (the website is built here, not by Vercel's Git integration)",
+      '        run: npm install --global vercel',
+    );
   }
 
   lines.push(

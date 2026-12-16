@@ -45,6 +45,7 @@ import {
   migratesPreviewBranch,
   migrationBackups,
   neonPreviewBranch,
+  pushesToGitHub,
   runsMigrations,
   validateConsistency,
   type AppTarget,
@@ -285,7 +286,7 @@ async function runStages(
   logger.success('Project configuration validated');
 
   // Nothing private may reach GitHub: check before the first push, every time.
-  if (config.services.github) {
+  if (pushesToGitHub(config)) {
     if (options.dryRun) {
       await privacyGate(options.projectRoot, config).catch((error) => {
         logger.warn(error instanceof VibeError ? `${error.message}:\n${error.reason ?? ''}` : errorMessage(error));

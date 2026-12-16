@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { colors } from '../core/logger.js';
 import * as ui from '../core/ui.js';
 import { isAdvanced } from '../core/mode.js';
-import { migratesPreviewBranch, type VibeConfig } from '../config/schema.js';
+import { migratesPreviewBranch, usesGitHub, type VibeConfig } from '../config/schema.js';
 import { GITIGNORE_ENTRIES, ensureGitignore } from '../config/generate.js';
 import { listConfiguredProviders } from '../credentials/manager.js';
 import type { ProviderId } from '../credentials/types.js';
@@ -174,7 +174,7 @@ async function projectChecks(
     });
   }
 
-  if (config.deployment.provider === 'vercel' && !config.services.github && !(await hasCommand('vercel'))) {
+  if (config.deployment.provider === 'vercel' && !usesGitHub(config) && !(await hasCommand('vercel'))) {
     checks.push({
       group: 'Project',
       label: 'A way to upload your code',

@@ -6,10 +6,11 @@
  *  - detect the repository the project is already connected to
  *  - create a repository only when one is genuinely missing
  *  - commit and push the current branch so Vercel / Render have something to build
+ *    (with github.push: false, only look the named repository up)
  *
  * Explicitly NOT done: renaming, deleting, or re-pointing an existing remote.
  */
-import type { VibeConfig } from '../../config/schema.js';
+import { productionBranch, pushesToGitHub, usesGitHub, type VibeConfig } from '../../config/schema.js';
 import { saveCredentials, getCredentials } from '../../credentials/manager.js';
 import { isReadOnlyStore } from '../../credentials/store.js';
 import type { GitHubCredentials } from '../../credentials/types.js';
@@ -73,7 +74,7 @@ class GitHubProvider implements Provider {
   readonly summary = 'Source control: creates or links the repository and pushes your code.';
 
   isEnabled(config: VibeConfig): boolean {
-    return config.services.github;
+    return usesGitHub(config);
   }
 
   // -------------------------------------------------------------------------
@@ -264,6 +265,18 @@ class GitHubProvider implements Provider {
   // -------------------------------------------------------------------------
 
   async plan(context: DeploymentContext): Promise<PlannedAction[]> {
+    if (!pushesToGitHub(context.config)) {
+      return [
+        {
+          provider: 'github',
+          kind: 'reuse',
+          title: `Look up repository ${context.config.github?.repository} through the GitHub API`,
+          detail: 'github.push is false: the repository must exist; it is never created.',
+        },
+        { provider: 'github', kind: 'skip', title: 'Skip commit and push (github.push is false)' },
+      ];
+    }
+
     const actions: PlannedAction[] = [];
     const git = await readGitState(context.projectRoot);
 
@@ -330,6 +343,10 @@ class GitHubProvider implements Provider {
     }
 
     const { octokit, credentials } = await githubClient();
+    if (!pushesToGitHub(context.config)) {
+      await this.adoptWithoutPushing(context, octokit);
+      return;
+    }
     const git = await readGitState(context.projectRoot);
 
     if (!git.installed) {
@@ -449,6 +466,50 @@ class GitHubProvider implements Provider {
   }
 
   /**
+   * github.push: false. The named repository is looked up through the API
+   * and recorded, so Vercel can link it and Render build from it. Nothing is
+   * initialised, committed, pushed or created, and no remote is changed.
+   */
+  private async adoptWithoutPushing(context: DeploymentContext, octokit: Awaited<ReturnType<typeof githubClient>>['octokit']): Promise<void> {
+    const named = context.config.github?.repository ?? '';
+    const [owner, repo] = named.split('/');
+    const existing = await octokit.rest.repos.get({ owner, repo }).catch((error: unknown) => {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    });
+    if (!existing) {
+      throw new VibeError(`Repository ${named} was not found`, {
+        provider: 'github',
+        reason: 'github.push is false, so vibe-deploy only looks the repository up (it never creates one), and your GitHub token cannot see it.',
+        fix: [
+          `Check the name in github.repository, and that ${named} exists on GitHub.`,
+          'Make sure your GitHub token can read it (private repositories need the "repo" scope, or Contents: Read for a fine-grained token).',
+        ],
+        changesMade: false,
+      });
+    }
+
+    const fullName = existing.data.full_name;
+    const git = await readGitState(context.projectRoot);
+    const origin = git.githubRepo ? `${git.githubRepo.owner}/${git.githubRepo.repo}` : null;
+    if (origin && origin.toLowerCase() !== fullName.toLowerCase()) {
+      logger.warn(
+        `"origin" points at ${origin}, but github.repository is ${fullName}. Vercel and Render use ${fullName}; check that your pushes go there.`,
+      );
+    }
+    logger.success(`Repository: ${fullName} (github.push is false - nothing committed or pushed)`);
+    await context.saveState((state) => {
+      state.github = {
+        ...state.github,
+        owner: existing.data.owner.login,
+        repo: existing.data.name,
+        fullName,
+        defaultBranch: existing.data.default_branch,
+      };
+    });
+  }
+
+  /**
    * In a GitHub Actions job the code being deployed is the commit that
    * started the job: it is already on GitHub, so nothing is committed or
    * pushed and no GitHub token is needed. The repository is recorded for the
@@ -469,12 +530,13 @@ class GitHubProvider implements Provider {
     }
 
     const defaultBranch = context.config.github?.defaultBranch ?? 'main';
+    const production = productionBranch(context.config);
     const branch = git.branch ?? process.env.GITHUB_REF_NAME;
-    if (context.target === 'production' && branch && branch !== defaultBranch) {
+    if (context.target === 'production' && branch && branch !== production) {
       throw new VibeError('Not on the production branch', {
         provider: 'github',
-        reason: `This job checked out "${branch}"; production deploys build "${defaultBranch}".`,
-        fix: [`Run the workflow on "${defaultBranch}", or set github.defaultBranch in vibe.config.ts.`],
+        reason: `This job checked out "${branch}"; production deploys build "${production}".`,
+        fix: [`Run the workflow on "${production}", or set deployment.productionBranch in vibe.config.ts.`],
         changesMade: false,
       });
     }
@@ -489,22 +551,23 @@ class GitHubProvider implements Provider {
   private async commitAndPush(context: DeploymentContext, defaultBranch: string): Promise<void> {
     const git = await readGitState(context.projectRoot);
     const branch = git.branch ?? defaultBranch;
+    const production = productionBranch(context.config);
 
     // Render and Vercel's Git deployments build the production branch, not
     // whatever is checked out: pushing another branch would ship stale code.
-    if (context.target === 'production' && git.branch && git.branch !== defaultBranch) {
+    if (context.target === 'production' && git.branch && git.branch !== production) {
       const proceed = await ui.confirm({
-        message: `You are on "${git.branch}", but production is built from "${defaultBranch}". Push "${git.branch}" anyway?`,
+        message: `You are on "${git.branch}", but production is built from "${production}". Push "${git.branch}" anyway?`,
         initialValue: false,
         fallback: false,
       });
       if (!proceed) {
         throw new VibeError('Not on the production branch', {
           provider: 'github',
-          reason: `The current branch is "${git.branch}"; production deploys build "${defaultBranch}".`,
+          reason: `The current branch is "${git.branch}"; production deploys build "${production}".`,
           fix: [
-            `Switch first: git checkout ${defaultBranch} (and merge your changes)`,
-            `Or make "${git.branch}" the production branch: set github.defaultBranch in vibe.config.ts`,
+            `Switch first: git checkout ${production} (and merge your changes)`,
+            `Or make "${git.branch}" the production branch: set deployment.productionBranch in vibe.config.ts`,
             'Or deploy a preview: vibe-deploy deploy --preview',
           ],
           changesMade: false,

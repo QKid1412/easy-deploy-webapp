@@ -8,9 +8,14 @@ import {
   migratesPreviewBranch,
   migrationBackups,
   neonPreviewBranch,
+  productionBranch,
+  pushesToGitHub,
   runsMigrations,
+  usesGitHub,
+  vercelAutoDeploy,
   type VibeConfig,
 } from '../config/schema.js';
+import { describeAutoDeploy, productionDeploysOff } from './auto-deploy.js';
 import { logger, colors } from '../core/logger.js';
 import { enabledProviders } from '../providers/registry.js';
 import type { DeploymentContext, PlannedAction } from '../providers/types.js';
@@ -136,6 +141,27 @@ export async function buildPlan(context: DeploymentContext): Promise<DeploymentP
     }
   }
 
+  // Auto-deploy: migrations Vercel would skip, a link that is not working, a production branch that differs.
+  // Judged as the deploy will leave it: auto-deploy off unlinks a linked repository.
+  const link = context.state.vercel?.git;
+  const planned =
+    config.deployment.autoDeploy === false && link?.status === 'linked'
+      ? { ...context.state, vercel: { ...context.state.vercel, git: { ...link, status: 'unlinked' as const } } }
+      : context.state;
+  const autoDeploy = describeAutoDeploy(config, planned, await productionDeploysOff(context.projectRoot, config));
+  warnings.push(...(autoDeploy?.warnings ?? []));
+  if (
+    config.deployment.provider === 'vercel' &&
+    config.deployment.autoDeploy === false &&
+    usesGitHub(config) &&
+    !(await hasCommand('vercel'))
+  ) {
+    warnings.push(
+      'Auto-deploy is off and the Vercel CLI is not installed: without the CLI the website is deployed through the repository link, which auto-deploy off removes, ' +
+        'so the deploy will stop before changing Vercel. Install it (npm i -g vercel), or set deployment.autoDeploy to true.',
+    );
+  }
+
   // What the backend's code needs that the configuration does not give it.
   warnings.push(...(await backendDatabaseWarnings(context.projectRoot, config)));
   warnings.push(...(await backendSettingsWarnings(context.projectRoot, config)).map((warning) => warning.message));
@@ -204,8 +230,16 @@ export function buildSteps(
   const website = config.deployment.provider === 'vercel';
   const backend = config.backend?.render;
 
-  if (config.services.github) steps.push('Link/create GitHub repository');
+  if (pushesToGitHub(config)) steps.push('Link/create GitHub repository');
+  else if (usesGitHub(config)) steps.push(`Look up GitHub repository ${config.github?.repository} (no commit or push)`);
   if (website) steps.push('Link/create Vercel project');
+  if (website && usesGitHub(config)) {
+    steps.push(
+      vercelAutoDeploy(config)
+        ? `Link the GitHub repository to Vercel (auto-deploy: pushes to ${productionBranch(config)} deploy production)`
+        : 'Unlink the GitHub repository from Vercel, if linked (auto-deploy off)',
+    );
+  }
   if (website && config.deployment.analytics) steps.push('Enable Vercel Web Analytics');
   if (backend) steps.push('Link/create Render backend service');
   if (config.services.database === 'neon') steps.push('Create/reuse Neon database');

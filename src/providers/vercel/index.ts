@@ -10,7 +10,16 @@
  */
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { VibeConfig } from '../../config/schema.js';
+import {
+  productionBranch,
+  pushesToGitHub,
+  usesGitHub,
+  vercelAutoDeploy,
+  type VibeConfig,
+} from '../../config/schema.js';
+import type { VercelGitState } from '../../deployment/state.js';
+import { VERCEL_APP_ACCESS } from '../../deployment/auto-deploy.js';
+import { readGitState } from '../../utils/git.js';
 import { ensureGitignore } from '../../config/generate.js';
 import { readText, removePath } from '../../utils/fs.js';
 import { getCredentials, saveCredentials } from '../../credentials/manager.js';
@@ -32,6 +41,7 @@ import type {
 } from '../types.js';
 import {
   VercelClient,
+  linkedRepository,
   pickProductionDomain,
   readCliToken,
   resolveVercelToken,
@@ -39,6 +49,7 @@ import {
   VERCEL_TOKEN_URL,
   type VercelDeployment,
   type VercelDomain,
+  type VercelProject,
 } from './client.js';
 import { promoteIfRolledBack } from './rollback.js';
 
@@ -248,6 +259,7 @@ class VercelProvider implements Provider {
         title: known ? `Reuse Vercel project "${name}"` : `Link or create Vercel project "${name}"`,
         detail: known ? `Project id: ${known}` : 'An existing project with this name is reused.',
       },
+      ...(await this.planGitLink(context)),
       ...(context.config.deployment.analytics
         ? [
             {
@@ -293,6 +305,50 @@ class VercelProvider implements Provider {
     ];
   }
 
+  /** The link or unlink step for deployment.autoDeploy. */
+  private async planGitLink(context: DeploymentContext): Promise<PlannedAction[]> {
+    const { config } = context;
+    if (!usesGitHub(config)) return [];
+    const branch = productionBranch(config);
+    const known = context.state.vercel?.git;
+    const repo = await plannedRepository(context);
+    const label = repo ?? 'the GitHub repository';
+
+    if (vercelAutoDeploy(config)) {
+      const linked = known?.status === 'linked' && (!repo || sameRepository(known.repo, repo));
+      return [
+        {
+          provider: 'vercel',
+          kind: linked ? 'reuse' : 'update',
+          title: linked
+            ? `Keep ${known?.repo ?? label} linked (auto-deploy on: ${branch} → production)`
+            : `Link ${label} (auto-deploy on: pushes to ${branch} deploy production, other branches previews)`,
+          detail: linked
+            ? 'Set deployment.autoDeploy to false to turn it off.'
+            : 'A link to another repository is left as it is. If Vercel cannot see the repository, the deploy continues with a warning. Set deployment.autoDeploy to false to turn it off.',
+        },
+      ];
+    }
+    if (known?.status === 'linked' && known.repo) {
+      return [
+        {
+          provider: 'vercel',
+          kind: 'update',
+          title: `Unlink ${known.repo} (auto-deploy off; asks first)`,
+          detail: 'Pushes stop deploying the website; it is deployed by vibe-deploy only.',
+        },
+      ];
+    }
+    return [
+      {
+        provider: 'vercel',
+        kind: 'skip',
+        title: 'Auto-deploy off: no repository linked',
+        detail: known ? undefined : 'A repository linked in Vercel is unlinked, after asking.',
+      },
+    ];
+  }
+
   /**
    * Creates or adopts the project and resolves the production URL.
    * Idempotent: an existing project with the same name is always reused.
@@ -307,14 +363,28 @@ class VercelProvider implements Provider {
     // up before creating, or creating would collide with an existing project.
     if (!project && recordedId) project = await client.getProject(name);
 
+    const autoDeploy = vercelAutoDeploy(context.config);
+    // The repository the GitHub step confirmed this run (stale state is ignored once GitHub is off).
+    const repo = usesGitHub(context.config) ? context.state.github?.fullName : undefined;
+    if (!autoDeploy && repo && !(await hasCommand('vercel'))) {
+      // Without the CLI the website is deployed from GitHub through Vercel's
+      // git link, which auto-deploy off removes: stop before unlinking it.
+      throw new VibeError('No way to deploy the website with auto-deploy off', {
+        provider: 'vercel',
+        reason:
+          'The Vercel CLI is not installed, so the website would be deployed from GitHub through the repository link - which deployment.autoDeploy: false removes.',
+        fix: ['Install the Vercel CLI: npm i -g vercel  (then re-run: vibe-deploy deploy)', 'Or set deployment.autoDeploy to true in vibe.config.ts'],
+        changesMade: pushesToGitHub(context.config),
+      });
+    }
+
     if (project) {
       logger.success(`Project connected: ${project.name}`);
     } else {
-      const repo = context.state.github?.fullName;
       project = await client.createProject({
         name,
         framework: context.config.deployment.framework ?? null,
-        gitRepository: repo ? { type: 'github', repo } : undefined,
+        gitRepository: repo && autoDeploy ? { type: 'github', repo } : undefined,
         rootDirectory: context.config.deployment.rootDirectory,
         buildCommand: context.config.deployment.buildCommand ?? null,
         installCommand: context.config.deployment.installCommand ?? null,
@@ -327,14 +397,7 @@ class VercelProvider implements Provider {
       });
     }
 
-    // Ensure the git connection exists even for a pre-existing project.
-    const repoFullName = context.state.github?.fullName;
-    if (repoFullName) {
-      await client.linkRepository(project.id, repoFullName).catch(() => {
-        // Already linked, or linked to a different repo the user set up by
-        // hand. Never re-point an existing link silently.
-      });
-    }
+    await this.syncGitLink(context, client, project, repo, autoDeploy);
 
     const domains = await client.listDomains(project.id).catch(() => []);
     await this.addCustomDomains(context, client, project.id, domains);
@@ -357,6 +420,124 @@ class VercelProvider implements Provider {
     });
 
     await this.enableAnalytics(context, client, project.id);
+  }
+
+  /**
+   * Makes the project's git link match deployment.autoDeploy, and records
+   * the outcome for `status`. Never fails the deploy, never re-points a link
+   * to another repository, and asks before unlinking one.
+   */
+  private async syncGitLink(
+    context: DeploymentContext,
+    client: VercelClient,
+    project: VercelProject,
+    repo: string | undefined,
+    autoDeploy: boolean,
+  ): Promise<void> {
+    const branch = productionBranch(context.config);
+    const record = (git: Omit<VercelGitState, 'checkedAt'>): VercelGitState => ({ ...git, checkedAt: new Date().toISOString() });
+    const current = linkedRepository(project.link);
+    let result: VercelGitState;
+
+    if (autoDeploy && repo) {
+      if (sameRepository(current, repo)) {
+        result = record({ status: 'linked', repo: current ?? repo, expected: repo, productionBranch: project.link?.productionBranch });
+        logger.success(`Auto-deploy on: ${repo} is linked`);
+      } else if (current) {
+        result = record({ status: 'other-repo', repo: current, expected: repo, productionBranch: project.link?.productionBranch });
+      } else {
+        result = await this.linkRepository(client, project.id, repo, record);
+      }
+    } else if (context.config.deployment.autoDeploy === false && current) {
+      result = await this.unlinkRepository(client, project, current, record);
+    } else {
+      // Off with nothing linked, or no repository known: what Vercel has stays as it is.
+      result = record(
+        current ? { status: 'linked', repo: current, productionBranch: project.link?.productionBranch } : { status: 'unlinked' },
+      );
+      if (context.config.deployment.autoDeploy === false) logger.step('Auto-deploy off: no repository is linked');
+    }
+
+    if (result.status === 'other-repo') {
+      logger.warn(
+        `Auto-deploy is not working: the Vercel project is linked to ${result.repo}, not ${result.expected}. ` +
+          'vibe-deploy never re-points a link someone set up. To use this repository, disconnect it in Vercel (project → Settings → Git) and deploy again; ' +
+          'or set deployment.autoDeploy to false.',
+      );
+    }
+    if (result.status === 'linked' && result.productionBranch && result.productionBranch !== branch) {
+      logger.warn(
+        `Vercel builds production from "${result.productionBranch}", but this project's production branch is "${branch}". ` +
+          "Vercel's REST API cannot change it: set it in Vercel (project → Settings → Git → Production Branch), " +
+          `or set deployment.productionBranch to "${result.productionBranch}".`,
+      );
+    }
+
+    await context.saveState((state) => {
+      state.vercel = { ...state.vercel, git: result };
+    });
+  }
+
+  private async linkRepository(
+    client: VercelClient,
+    projectId: string,
+    repo: string,
+    record: (git: Omit<VercelGitState, 'checkedAt'>) => VercelGitState,
+  ): Promise<VercelGitState> {
+    let failure: unknown;
+    try {
+      await client.linkRepository(projectId, repo);
+    } catch (error) {
+      failure = error;
+    }
+    // Read the link back: it says which branch is production, and after a
+    // failure whether the repository is linked anyway (another run, or the dashboard).
+    const after = await client.getProject(projectId).catch(() => null);
+    const linked = linkedRepository(after?.link);
+    if (sameRepository(linked, repo) || (!failure && !linked)) {
+      logger.success(`Linked ${repo}: auto-deploy on, every push deploys`);
+      return record({ status: 'linked', repo: linked ?? repo, expected: repo, productionBranch: after?.link?.productionBranch ?? undefined });
+    }
+    if (linked) return record({ status: 'other-repo', repo: linked, expected: repo, productionBranch: after?.link?.productionBranch ?? undefined });
+
+    const detail = failure instanceof VibeError ? failure.reason ?? failure.message : failure instanceof Error ? failure.message : 'the link did not take';
+    logger.warn(
+      `Auto-deploy is not working: Vercel can't see ${repo} (${detail}). Its GitHub app needs access to the repository, which private ones often lack. ` +
+        `Give the Vercel GitHub app access in ${VERCEL_APP_ACCESS}, then run: vibe-deploy deploy. This deploy continues.`,
+    );
+    return record({ status: 'no-access', expected: repo });
+  }
+
+  private async unlinkRepository(
+    client: VercelClient,
+    project: VercelProject,
+    current: string,
+    record: (git: Omit<VercelGitState, 'checkedAt'>) => VercelGitState,
+  ): Promise<VercelGitState> {
+    const kept = record({ status: 'linked', repo: current, productionBranch: project.link?.productionBranch });
+    // Interactive runs are asked (default no); others follow vibe.config.ts.
+    const approved = await ui.confirm({
+      message: `deployment.autoDeploy is false, but the Vercel project is linked to ${current}, so every push deploys. Unlink it? (pushes will stop deploying the website)`,
+      initialValue: false,
+      fallback: true,
+    });
+    if (!approved) {
+      logger.warn(
+        `Kept the link to ${current}: Vercel still deploys every push. Set deployment.autoDeploy to true to stop this question, or answer yes next time.`,
+      );
+      return kept;
+    }
+    try {
+      await client.unlinkRepository(project.id);
+    } catch (error) {
+      logger.warn(
+        `Couldn't unlink ${current} (${error instanceof Error ? error.message : String(error)}), so Vercel still deploys every push. ` +
+          'Disconnect it in Vercel: project → Settings → Git → Disconnect.',
+      );
+      return kept;
+    }
+    logger.success(`Unlinked ${current} from the Vercel project: pushes no longer deploy the website (deployment.autoDeploy is false)`);
+    return record({ status: 'unlinked' });
   }
 
   /**
@@ -532,7 +713,8 @@ class VercelProvider implements Provider {
       });
     }
 
-    const ref = context.config.github?.defaultBranch ?? github.defaultBranch ?? 'main';
+    const ref =
+      context.config.deployment.productionBranch ?? context.config.github?.defaultBranch ?? github.defaultBranch ?? 'main';
     const deployment = await client.createGitDeployment({
       name: projectName,
       project: projectId,
@@ -731,6 +913,24 @@ class VercelProvider implements Provider {
       throw error;
     }
   }
+}
+
+/**
+ * The repository a deploy would link, for the plan: the last deploy's, else
+ * the one named with push: false, else origin's, else github.repository.
+ */
+async function plannedRepository(context: DeploymentContext): Promise<string | null> {
+  const named = context.config.github?.repository;
+  if (context.state.github?.fullName) return context.state.github.fullName;
+  if (context.config.github?.push === false && named) return named;
+  const git = await readGitState(context.projectRoot);
+  if (git.githubRepo) return `${git.githubRepo.owner}/${git.githubRepo.repo}`;
+  return named?.includes('/') ? named : null;
+}
+
+/** GitHub owner and repository names are case-insensitive. */
+function sameRepository(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 }
 
 /** Extracts the last `*.vercel.app` URL the CLI printed (the deployment URL). */

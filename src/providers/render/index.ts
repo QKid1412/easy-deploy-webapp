@@ -253,7 +253,7 @@ class RenderProvider implements Provider {
             name,
             ownerId: credentials.ownerId,
             repo: githubRepoUrl(repo),
-            branch: context.config.github?.defaultBranch ?? context.state.github?.defaultBranch ?? 'main',
+            branch: context.config.deployment.productionBranch ?? context.config.github?.defaultBranch ?? context.state.github?.defaultBranch ?? 'main',
             rootDir: settings.rootDirectory,
             autoDeploy: settings.autoDeploy,
             envVars,

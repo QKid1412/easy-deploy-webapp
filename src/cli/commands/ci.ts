@@ -9,11 +9,20 @@
  *   vibe-deploy ci --remove     delete the secret and the workflow file
  *
  * Uploading credentials always needs an explicit yes: a prompt, or --yes.
+ * With Vercel auto-deploy on, it also offers to turn off Vercel's own deploys
+ * of the production branch in vercel.json (--remove undoes that).
  */
 import { join, relative } from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { requireConfig } from '../../config/load.js';
-import { runsMigrations, type VibeConfig } from '../../config/schema.js';
+import { productionBranch, runsMigrations, usesGitHub, type VibeConfig } from '../../config/schema.js';
+import {
+  autoDeployActive,
+  disableVercelProductionDeploys,
+  productionDeploysOff,
+  restoreVercelProductionDeploys,
+  vercelJsonPath,
+} from '../../deployment/auto-deploy.js';
 import { colors, logger } from '../../core/logger.js';
 import * as ui from '../../core/ui.js';
 import { isReadOnlyStore } from '../../credentials/store.js';
@@ -69,7 +78,7 @@ export async function ciCommand(options: CiCommandOptions): Promise<number> {
       changesMade: false,
     });
   }
-  if (!config.services.github) {
+  if (!usesGitHub(config)) {
     throw new VibeError('Deploying from GitHub Actions needs GitHub', {
       reason: 'services.github is false in vibe.config.ts, so the project has no GitHub repository.',
       fix: ['Set services.github to true, run: vibe-deploy deploy', 'Then run: vibe-deploy ci'],
@@ -111,8 +120,9 @@ async function resolveRepository(cwd: string): Promise<Repository> {
 }
 
 async function setupCi(options: CiCommandOptions, config: VibeConfig, repository: Repository): Promise<number> {
-  // Everything that can refuse is checked before anything changes.
-  const content = await workflowFor(options, config, repository);
+  // Everything that can refuse is checked (and asked) before anything changes.
+  const vercel = await decideVercelDeploys(options, config);
+  const content = await workflowFor(options, config, repository, vercel === 'switch' || vercel === 'cli');
   const path = join(repository.root, WORKFLOW_PATH);
   const existing = await readText(path);
   const same = existing !== null && normalise(existing) === normalise(content);
@@ -131,18 +141,35 @@ async function setupCi(options: CiCommandOptions, config: VibeConfig, repository
   }
 
   if (!same) await writeText(path, content);
+  const switched = vercel === 'switch' ? await disableVercelProductionDeploys(options.cwd, config) : null;
   await updateState(options.cwd, (state) => {
-    state.ci = { ...state.ci, repository: `${repository.owner}/${repository.repo}`, workflowPath: WORKFLOW_PATH };
+    state.ci = {
+      ...state.ci,
+      repository: `${repository.owner}/${repository.repo}`,
+      workflowPath: WORKFLOW_PATH,
+      ...(switched?.status === 'changed' ? { vercelJson: switched.record } : {}),
+    };
   });
 
   if (same) logger.success(`${WORKFLOW_PATH} is up to date`);
   else logger.success(`${existing === null ? 'Wrote' : 'Replaced'} ${WORKFLOW_PATH}`);
+  const branch = productionBranch(config);
+  if (switched?.status === 'changed') {
+    logger.success(
+      `${switched.record.createdFile ? 'Wrote' : 'Updated'} ${switched.record.path}: Vercel no longer deploys "${branch}" by itself (git.deploymentEnabled), so production comes from this workflow only`,
+    );
+  } else if (switched?.status === 'invalid') {
+    logger.warn(
+      `Left ${switched.path} as it is: it could not be read as JSON (${switched.reason}), so Vercel still deploys "${branch}" by itself, without migrating. ` +
+        `Fix the file, then run vibe-deploy ci again, or add "git": { "deploymentEnabled": { "${branch}": false } } yourself.`,
+    );
+  }
+  const vercelJsonChanged = switched?.status === 'changed' ? switched.record.path : null;
 
   if (!options.json) {
-    const branch = config.github?.defaultBranch ?? 'main';
     logger.print('');
     logger.print(colors.bold('Next'));
-    logger.print(`  1. Commit and push ${WORKFLOW_PATH}.`);
+    logger.print(`  1. Commit and push ${WORKFLOW_PATH}${vercelJsonChanged ? ` and ${vercelJsonChanged}` : ''}.`);
     logger.print(colors.dim('     Pushing a workflow file needs the "workflow" permission: with the GitHub CLI, gh auth refresh -s workflow'));
     if (options.secret === false) logger.print(`  2. Upload the credentials when you are ready: ${colors.cyan('vibe-deploy ci --refresh')}`);
     logger.print(
@@ -150,12 +177,48 @@ async function setupCi(options: CiCommandOptions, config: VibeConfig, repository
     );
     logger.print(`  After changing credentials on this computer, run ${colors.cyan('vibe-deploy ci --refresh')}.`);
   }
-  report(options, { repository, secretUploaded, workflowChanged: !same });
+  report(options, { repository, secretUploaded, workflowChanged: !same, vercelJson: vercelJsonChanged ?? undefined });
   return 0;
 }
 
+/**
+ * How production reaches Vercel once the workflow exists:
+ *  'git'    - auto-deploy is on and stays on: Vercel deploys pushes itself too
+ *             (the job asks Vercel for a Git deployment)
+ *  'switch' - turn off Vercel's own deploys of the production branch in
+ *             vercel.json (asked first), so the job, which migrates first, is
+ *             the only production deployer
+ *  'cli'    - Vercel's own deploys are already off, or the repository is not
+ *             linked: the job builds with the Vercel CLI
+ */
+async function decideVercelDeploys(options: CiCommandOptions, config: VibeConfig): Promise<'git' | 'switch' | 'cli' | 'none'> {
+  if (config.deployment.provider !== 'vercel') return 'none';
+  if (await productionDeploysOff(options.cwd, config)) return 'cli';
+  if (!autoDeployActive(config, await readState(options.cwd))) return 'cli';
+
+  const branch = productionBranch(config);
+  const file = vercelJsonPath(options.cwd, config);
+  const where = relative(options.cwd, file).replace(/\\/g, '/');
+  logger.info(
+    `Auto-deploy is on: Vercel deploys every push to "${branch}" by itself, without running migrations, alongside this workflow.`,
+  );
+  if (!options.yes && !ui.isInteractive()) {
+    logger.warn(
+      `Vercel's own deploys of "${branch}" stay on: turning them off needs a yes. Re-run with --yes, or add "git": { "deploymentEnabled": { "${branch}": false } } to ${where}.`,
+    );
+    return 'git';
+  }
+  const approved =
+    options.yes ||
+    (await ui.confirm({
+      message: `Turn off Vercel's own deploys of "${branch}" in ${where}, so this workflow (which migrates first) is the only production deployer? Other branches still get Vercel previews.`,
+      initialValue: true,
+    }));
+  return approved ? 'switch' : 'git';
+}
+
 /** The workflow for this project, with vibe-deploy pinned to the commit this computer runs. */
-async function workflowFor(options: CiCommandOptions, config: VibeConfig, repository: Repository): Promise<string> {
+async function workflowFor(options: CiCommandOptions, config: VibeConfig, repository: Repository, vercelCli = false): Promise<string> {
   let toolSource = options.toolSource?.trim();
   if (toolSource) {
     assertSafeToolSource(toolSource);
@@ -181,11 +244,12 @@ async function workflowFor(options: CiCommandOptions, config: VibeConfig, reposi
       : null;
 
   return renderWorkflow({
-    branch: config.github?.defaultBranch ?? 'main',
+    branch: productionBranch(config),
     toolSource,
     install,
     ...(config.services.orm === 'prisma' ? { migrationTool: 'prisma' as const } : {}),
     projectDirectory: relative(repository.root, options.cwd).replace(/\\/g, '/'),
+    ...(vercelCli ? { vercelCli: true } : {}),
   });
 }
 
@@ -252,8 +316,13 @@ async function removeCi(options: CiCommandOptions, repository: Repository): Prom
   const existing = await readText(path);
   const ours = existing?.startsWith(WORKFLOW_MARKER) ?? false;
   const deleteFile = existing !== null && (ours || Boolean(options.force));
+  const vercelJson = (await readState(options.cwd)).ci?.vercelJson;
 
-  const what = [`the Actions secret ${SECRET_NAME} from ${full}`, ...(deleteFile ? [WORKFLOW_PATH] : [])];
+  const what = [
+    `the Actions secret ${SECRET_NAME} from ${full}`,
+    ...(deleteFile ? [WORKFLOW_PATH] : []),
+    ...(vercelJson ? [`the "${vercelJson.branch}": false rule in ${vercelJson.path} (Vercel deploys "${vercelJson.branch}" by itself again)`] : []),
+  ];
   if (!options.yes) {
     if (!ui.isInteractive()) {
       throw new VibeError('Removing CI deploys needs your confirmation', {
@@ -279,6 +348,17 @@ async function removeCi(options: CiCommandOptions, repository: Repository): Prom
     logger.warn(`Kept ${WORKFLOW_PATH}: vibe-deploy did not generate it. Delete it yourself, or re-run with --force.`);
   }
 
+  if (vercelJson) {
+    const undone = await restoreVercelProductionDeploys(options.cwd, vercelJson);
+    if (undone === 'unchanged') {
+      logger.warn(`${vercelJson.path} no longer has the "${vercelJson.branch}": false rule vibe-deploy added - left as it is.`);
+    } else {
+      logger.success(
+        `${undone === 'deleted' ? 'Deleted' : 'Updated'} ${vercelJson.path}: Vercel deploys "${vercelJson.branch}" by itself again once you commit and push it.`,
+      );
+    }
+  }
+
   await updateState(options.cwd, (state) => {
     delete state.ci;
   });
@@ -288,7 +368,7 @@ async function removeCi(options: CiCommandOptions, repository: Repository): Prom
 
 function report(
   options: CiCommandOptions,
-  result: { repository: Repository; secretUploaded: boolean; workflowChanged?: boolean; removed?: boolean },
+  result: { repository: Repository; secretUploaded: boolean; workflowChanged?: boolean; removed?: boolean; vercelJson?: string },
 ): void {
   if (!options.json) return;
   logger.json({
@@ -297,6 +377,7 @@ function report(
     secret: SECRET_NAME,
     secretUploaded: result.secretUploaded,
     ...(result.workflowChanged !== undefined ? { workflowChanged: result.workflowChanged } : {}),
+    ...(result.vercelJson ? { vercelJsonChanged: result.vercelJson } : {}),
     ...(result.removed ? { removed: true } : {}),
   });
 }

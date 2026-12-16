@@ -172,16 +172,31 @@ vibe-deploy ci
 It writes `.github/workflows/vibe-deploy.yml`, lists the credentials that go
 into the repository secret `VIBE_DEPLOY_CREDENTIALS` (names only), asks, and
 uploads them encrypted. Commit and push the workflow file: from then on every
-push to the production branch (`github.defaultBranch`, default `main`) deploys
-from GitHub, so deploys come from one place. Pushing a workflow file needs the
-`workflow` permission (`gh auth refresh -s workflow`, or a token with the
-`workflow` scope).
+push to the production branch (`deployment.productionBranch`, default
+`github.defaultBranch`, else `main`) deploys from GitHub, so deploys come from
+one place. Pushing a workflow file needs the `workflow` permission
+(`gh auth refresh -s workflow`, or a token with the `workflow` scope).
+
+**Vercel auto-deploy.** With auto-deploy on
+([Vercel](PROVIDERS.md#vercel)), Vercel would also deploy each push to the
+production branch itself, without migrating. `vibe-deploy ci` asks (default
+yes; `--yes` agrees; a run that cannot ask leaves it on and says so) to add
+`"git": { "deploymentEnabled": { "<branch>": false } }` to `vercel.json`,
+merged into an existing file without touching its other keys. Other branches
+keep their Vercel previews. The file goes in `deployment.rootDirectory` when
+set (Vercel reads it from the project's Root Directory), else next to
+`vibe.config.ts`; commit and push it with the workflow. The workflow then
+installs the Vercel CLI and builds the website in the job (`vercel build`,
+`vercel deploy --prebuilt`), which `deploymentEnabled` does not affect; it does
+the same when Vercel's own deploys are already off or auto-deploy is off.
+`vibe-deploy ci --remove` takes out only the rule it added (and deletes
+`vercel.json` if it created it and nothing else is left).
 
 | Command | What it does |
 | --- | --- |
 | `vibe-deploy ci --no-secret` | Write the workflow only |
 | `vibe-deploy ci --refresh` | Upload the credentials again, after they changed on this computer |
-| `vibe-deploy ci --remove` | Delete the secret and the generated workflow file (asks first) |
+| `vibe-deploy ci --remove` | Delete the secret and the generated workflow file, and undo the `vercel.json` rule (asks first) |
 | `vibe-deploy ci --tool-source <spec>` | Install vibe-deploy from another npm spec, e.g. `git+https://github.com/<owner>/<repo>.git#<commit>` |
 | `vibe-deploy ci --force` | Replace a workflow file that differs from the generated one |
 
@@ -192,8 +207,8 @@ it: [SECURITY.md](SECURITY.md#github-actions).
 
 **The workflow.** On a push to the production branch, or a manual run
 (*Actions → vibe-deploy → Run workflow*) of that branch: Ubuntu, Node 22, the
-app's dependencies when migrations run (drizzle-kit or prisma needs them), then
-vibe-deploy itself at the commit this computer runs
+app's dependencies when migrations run (drizzle-kit or prisma needs them), the
+Vercel CLI when the job builds the website (above), then vibe-deploy itself at the commit this computer runs
 (`npm install --global git+https://github.com/<owner>/<repo>.git#<sha>`; its
 `prepare` script builds it), then `vibe-deploy deploy --production`. Deploys
 never overlap (a `concurrency` group), and the job has read-only access to the
@@ -239,8 +254,9 @@ the database which migrations are applied (CI's are not in your
 cannot be read.
 
 **Pull requests** are not deployed by this workflow. Vercel's GitHub
-integration already builds a preview of each one, Render has a single
-environment, and secrets are not given to workflows run from forks.
+integration already builds a preview of each one (with auto-deploy on), Render
+has a single environment, and secrets are not given to workflows run from
+forks.
 
 **Private vibe-deploy repository.** If the repository vibe-deploy is
 installed from is private, the job cannot fetch it with its own token. Store a
