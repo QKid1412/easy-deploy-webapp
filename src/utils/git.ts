@@ -149,6 +149,52 @@ export async function gitPush(cwd: string, remote: string, branch: string): Prom
   };
 }
 
+/** True for an SSH remote on github.com (git@github.com:owner/repo, ssh://git@github.com/owner/repo). */
+export function isGitHubSshRemote(url: string): boolean {
+  return /^(?:git@github\.com:|ssh:\/\/git@github\.com\/)/i.test(url.trim());
+}
+
+/** The environment variable the HTTPS credential helper reads the token from. */
+export const GIT_TOKEN_ENV = 'VIBE_DEPLOY_GIT_TOKEN';
+
+/**
+ * Arguments for pushing an SSH GitHub remote over HTTPS. The token is in no
+ * URL, argument or file: the credential helper reads it from the
+ * environment. The user's own helpers are switched off for this one command
+ * (an empty credential.helper resets the list), so none of them stores it.
+ * The remote's URL and upstream stay as they are.
+ */
+export function httpsPushArgs(remote: string, branch: string): string[] {
+  const helper = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${GIT_TOKEN_ENV}"; }; f`;
+  return [
+    '-c',
+    'credential.helper=',
+    '-c',
+    `credential.helper=${helper}`,
+    '-c',
+    'url.https://github.com/.pushInsteadOf=git@github.com:',
+    '-c',
+    'url.https://github.com/.pushInsteadOf=ssh://git@github.com/',
+    'push',
+    '-u',
+    remote,
+    branch,
+  ];
+}
+
+/** Pushes an SSH GitHub remote over HTTPS with a token (see httpsPushArgs). */
+export async function gitPushOverHttps(cwd: string, remote: string, branch: string, token: string): Promise<PushResult> {
+  const result = await run('git', httpsPushArgs(remote, branch), {
+    cwd,
+    timeout: 180_000,
+    env: { [GIT_TOKEN_ENV]: token, GIT_TERMINAL_PROMPT: '0' },
+  });
+  return {
+    ok: result.ok,
+    message: result.ok ? result.stdout || 'Pushed.' : result.stderr || result.stdout,
+  };
+}
+
 /** True when a commit author identity is configured (user.name + user.email). */
 export async function hasGitIdentity(cwd: string): Promise<boolean> {
   const name = await runCapture('git', ['config', 'user.name'], { cwd });

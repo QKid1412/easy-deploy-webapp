@@ -25,8 +25,10 @@ import {
   gitCommit,
   gitInit,
   gitPush,
+  gitPushOverHttps,
   gitSetRemote,
   hasGitIdentity,
+  isGitHubSshRemote,
   readGitState,
 } from '../../utils/git.js';
 import type {
@@ -462,7 +464,7 @@ class GitHubProvider implements Provider {
     }
 
     // --- 3. Commit + push ---------------------------------------------------
-    await this.commitAndPush(context, defaultBranch);
+    await this.commitAndPush(context, defaultBranch, () => resolveToken(credentials));
   }
 
   /**
@@ -548,7 +550,7 @@ class GitHubProvider implements Provider {
     });
   }
 
-  private async commitAndPush(context: DeploymentContext, defaultBranch: string): Promise<void> {
+  private async commitAndPush(context: DeploymentContext, defaultBranch: string, getToken: () => Promise<string>): Promise<void> {
     const git = await readGitState(context.projectRoot);
     const branch = git.branch ?? defaultBranch;
     const production = productionBranch(context.config);
@@ -612,7 +614,22 @@ class GitHubProvider implements Provider {
       }
     }
 
-    const push = await gitPush(context.projectRoot, 'origin', branch);
+    let push = await gitPush(context.projectRoot, 'origin', branch);
+    const origin = git.remotes.origin;
+    if (!push.ok && origin && isGitHubSshRemote(origin)) {
+      // An SSH key that is missing or not on GitHub is common; the stored token can push instead.
+      logger.warn(`Pushing over SSH failed (${push.message.trim().split('\n')[0]}). Trying HTTPS with your stored GitHub token (not saved anywhere).`);
+      const token = await getToken().catch(() => null);
+      if (token) {
+        const https = await gitPushOverHttps(context.projectRoot, 'origin', branch, token);
+        if (https.ok) {
+          logger.success(`Pushed ${branch} to origin over HTTPS`);
+          logger.info('The remote still uses SSH. To push over SSH again, check your key: ssh -T git@github.com');
+          return;
+        }
+        push = { ok: false, message: `${push.message.trim()}\nOver HTTPS: ${https.message.trim()}` };
+      }
+    }
     if (push.ok) {
       logger.success(`Pushed ${branch} to origin`);
     } else {

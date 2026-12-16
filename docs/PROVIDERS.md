@@ -48,6 +48,12 @@ with `Not on the production branch`).
 Before the push, the privacy check runs - see
 [SECURITY.md](SECURITY.md#the-privacy-gate).
 
+When `origin` is a GitHub SSH address and the push fails (e.g. no SSH key on
+GitHub), it is retried once over HTTPS with the stored GitHub token. The token
+reaches git through a credential helper reading an environment variable: it is
+in no URL, argument or file, the user's own credential helpers are off for
+that command (so none stores it), and `origin` keeps its SSH address.
+
 **Link without pushing.** With `push: false`, nothing is initialised,
 committed, pushed or created, `origin` is not touched and the privacy check
 does not run: `repository` (required, `owner/repo`) is looked up through the
